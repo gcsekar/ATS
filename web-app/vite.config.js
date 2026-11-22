@@ -7,6 +7,10 @@ export default defineConfig({
     'process.env': process.env
   },
   plugins: [react()],
+  server: {
+    // Requisition API lives in ../middleware (default port 3001)
+    proxy: { '/api': 'http://localhost:3001' },
+  },
   build: {
     commonjsOptions: {
       transformMixedEsModules: true,

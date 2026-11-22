@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Applicant intake and multi-agent hiring workflow logo">
+  <defs>
+    <linearGradient id="violet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b9a9ff"/><stop offset="0.48" stop-color="#826dff"/><stop offset="1" stop-color="#5140d4"/>
+    </linearGradient>
+    <linearGradient id="funnel" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#9d90ff"/><stop offset="0.5" stop-color="#6755e7"/><stop offset="1" stop-color="#4030b4"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="0.7">
+      <stop offset="0" stop-color="#b3a7ff"/><stop offset="1" stop-color="#7562fa"/>
+    </linearGradient>
+    <filter id="glow" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+  </defs>
+  <!-- Transparent canvas: no background rectangle -->
+  <g fill="none" stroke="#7866f4" stroke-width="7" stroke-linecap="round" opacity="0.82">
+    <path d="M47 70 Q78 28 127 33 Q178 28 207 70"/>
+    <path d="M49 78 L83 110 M128 53 L128 107 M206 78 L174 110"/>
+  </g>
+  <g filter="url(#glow)" opacity="0.45" stroke="#7969ff" stroke-width="8" fill="none">
+    <circle cx="44" cy="69" r="21"/><circle cx="128" cy="32" r="21"/><circle cx="211" cy="69" r="21"/>
+  </g>
+  <g fill="#17183c" stroke="url(#violet)" stroke-width="6">
+    <circle cx="44" cy="69" r="20"/><circle cx="128" cy="32" r="20"/><circle cx="211" cy="69" r="20"/>
+  </g>
+  <g fill="#f5f2ff">
+    <path d="M44 55 Q47 66 58 69 Q47 72 44 83 Q41 72 30 69 Q41 66 44 55Z"/>
+    <path d="M128 18 Q131 29 142 32 Q131 35 128 46 Q125 35 114 32 Q125 29 128 18Z"/>
+    <path d="M211 55 Q214 66 225 69 Q214 72 211 83 Q208 72 197 69 Q208 66 211 55Z"/>
+  </g>
+  <path d="M63 126 L99 184 Q103 191 113 192 L143 192 Q153 191 158 184 L194 126Z" fill="url(#funnel)" stroke="#8172fa" stroke-width="3"/>
+  <ellipse cx="128" cy="126" rx="68" ry="27" fill="#2a245f" stroke="url(#rim)" stroke-width="9"/>
+  <circle cx="128" cy="118" r="12" fill="#dcd4ff"/>
+  <path d="M106 151 Q106 133 128 133 Q150 133 150 151" fill="#c1b3ff"/>
+  <path d="M110 190 L110 210 Q110 220 122 220 L185 220" fill="none" stroke="url(#violet)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="137" cy="220" r="7" fill="#201c54" stroke="#d3caff" stroke-width="5"/>
+  <circle cx="165" cy="220" r="7" fill="#201c54" stroke="#d3caff" stroke-width="5"/>
+  <rect x="184" y="197" width="47" height="47" rx="12" fill="#4632bb" stroke="#9788ff" stroke-width="5"/>
+  <path d="M196 219 L207 230 L221 212" fill="none" stroke="#f0eaff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

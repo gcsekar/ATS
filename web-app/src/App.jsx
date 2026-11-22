@@ -11,6 +11,8 @@ import './charts/ChartjsConfig';
 
 // Import pages
 import Dashboard from './pages/Dashboard';
+import Requisitions from './pages/Requisitions';
+import SlaTargets from './pages/SlaTargets';
 
 function App() {
 
@@ -26,6 +28,8 @@ function App() {
     <>
       <Routes>
         <Route exact path="/" element={<Dashboard />} />
+        <Route path="/sourcing/requisition" element={<Requisitions />} />
+        <Route path="/settings/sourcing/sla-targets" element={<SlaTargets />} />
       </Routes>
     </>
   );

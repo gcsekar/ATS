@@ -1,0 +1,13 @@
+{
+  "name": "ats-middleware",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Node.js middleware exposing CRUD APIs for the Applicant Tracking System (SQLite persistence)",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  }
+}
