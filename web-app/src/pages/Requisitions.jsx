@@ -3,7 +3,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Sidebar from '../partials/Sidebar';
 import Header from '../partials/Header';
 import aiIcon from '../images/ai_sparkle_icon.svg';
+import { useNavigate } from 'react-router-dom';
 import Markdown from 'react-markdown';
+import useCloseOnEscape from '../utils/useCloseOnEscape';
 
 const STATUS_STYLES = {
   'New': 'bg-sky-500/15 text-sky-600',
@@ -12,7 +14,7 @@ const STATUS_STYLES = {
   'Canceled': 'bg-gray-500/15 text-gray-500 dark:text-gray-400',
 };
 
-const EMPTY_FORM = { title: '', skill_desc: '', role_family: '', level: '', target_close_days: '30', num_roles: '1' };
+const EMPTY_FORM = { title: '', skill_desc: '', role_family: '', level: '', target_close_days: '30', num_roles: '1', jd_quality: '' };
 
 async function api(path, options) {
   const res = await fetch(`/api/requisitions${path}`, {
@@ -70,26 +72,6 @@ function preview(markdown = '') {
   return words.length > PREVIEW_WORDS ? `${words.slice(0, PREVIEW_WORDS).join(' ')}…` : words.join(' ');
 }
 
-// Close a dialog on Esc. Listens in the capture phase and cancels the key so it doesn't also
-// leave browser full screen; where supported (Chromium, in full screen) the Keyboard Lock API
-// keeps Esc for the page while the dialog is open.
-function useCloseOnEscape(onClose) {
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    };
-    document.addEventListener('keydown', onKey, true);
-    navigator.keyboard?.lock?.(['Escape']).catch(() => {});
-    return () => {
-      document.removeEventListener('keydown', onKey, true);
-      navigator.keyboard?.unlock?.();
-    };
-  }, [onClose]);
-}
-
 function DescriptionModal({ req, onClose }) {
   useCloseOnEscape(onClose);
 
@@ -103,7 +85,7 @@ function DescriptionModal({ req, onClose }) {
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-gray-100 dark:border-gray-700/60">
           <div>
             <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">{req.title}</h2>
-            <div className="text-xs text-gray-500 dark:text-gray-400">{req.req_id} · Job description</div>
+            <div className="text-xs text-gray-500 dark:text-gray-400">{req.req_id} · Job description{req.jd_quality ? ` · ${req.jd_quality} quality` : ''}</div>
           </div>
           <button className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xl leading-none" onClick={onClose} aria-label="Close">×</button>
         </div>
@@ -125,7 +107,7 @@ function Field({ label, error, children }) {
   );
 }
 
-function AiJdGenerator({ form, onGenerated }) {
+function AiJdGenerator({ form, onGenerated }) { // onGenerated(text, quality)
   const [open, setOpen] = useState(false);
   const [meta, setMeta] = useState(null); // { qualities, prompts }
   const [quality, setQuality] = useState('');
@@ -155,7 +137,7 @@ function AiJdGenerator({ form, onGenerated }) {
         method: 'POST',
         body: JSON.stringify({ title: form.title, role_family: form.role_family, level: form.level, quality, prompt }),
       });
-      onGenerated(skill_desc);
+      onGenerated(skill_desc, quality.replace(/ Quality$/, ''));
       setOpen(false);
     } catch (e) {
       setError(e.message);
@@ -279,7 +261,7 @@ function RequisitionForm({ options, onClose, onCreated }) {
         {/* Job description (and AI helper) appear once title, role family and level are filled */}
         {jdReady ? (
           <div>
-            <AiJdGenerator form={form} onGenerated={(text) => setForm((f) => ({ ...f, skill_desc: text }))} />
+            <AiJdGenerator form={form} onGenerated={(text, q) => setForm((f) => ({ ...f, skill_desc: text, jd_quality: q }))} />
             <Field label="" error={errors.skill_desc}>
               <textarea className="form-textarea w-full" rows={6} value={form.skill_desc} onChange={set('skill_desc')} />
             </Field>
@@ -310,6 +292,9 @@ function Requisitions() {
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [descReq, setDescReq] = useState(null);
+  const navigate = useNavigate();
+  // Rows that are past New open that requisition in the Sourcing Flow view.
+  const openFlow = (r) => navigate(`/sourcing/flow?req=${encodeURIComponent(r.req_id)}`);
 
   const load = useCallback(async () => {
     try {
@@ -327,7 +312,7 @@ function Requisitions() {
   useEffect(() => { load(); }, [load]);
 
   const cancel = async (r) => {
-    if (!window.confirm(`Cancel requisition ${r.req_id} (${r.title})? This cannot be undone.`)) return;
+    if (!window.confirm(`Cancel requisition ${r.req_id} (${r.title})? This permanently deletes the requisition and all its candidates, sourcing history and interview data. This cannot be undone.`)) return;
     try {
       await api(`/${r.req_id}`, { method: 'PUT', body: JSON.stringify({ status: 'Canceled' }) });
       load();
@@ -386,15 +371,22 @@ function Requisitions() {
                     <tr><td className={`${td} text-center py-10`} colSpan={10}>No requisitions yet. Create the first one.</td></tr>
                   )}
                   {rows.map((r) => (
-                    <tr key={r.req_id}>
+                    <tr
+                      key={r.req_id}
+                      className={r.status === 'New' ? '' : 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/30 focus-visible:bg-gray-50 dark:focus-visible:bg-gray-700/30 outline-none'}
+                      title={r.status === 'New' ? undefined : 'Open in Sourcing Flow'}
+                      tabIndex={r.status === 'New' ? undefined : 0}
+                      onClick={r.status === 'New' ? undefined : () => openFlow(r)}
+                      onKeyDown={r.status === 'New' ? undefined : (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) openFlow(r); }}
+                    >
                       <td className={`${td} font-medium whitespace-nowrap`}>{r.req_id}</td>
                       <td className={td}>{r.title}</td>
                       <td
                         className={`${td} max-w-md cursor-pointer`}
                         title="Click to view the full job description"
                         tabIndex={0}
-                        onClick={() => setDescReq(r)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') setDescReq(r); }}
+                        onClick={(e) => { e.stopPropagation(); setDescReq(r); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); setDescReq(r); } }}
                       >
                         {preview(r.skill_desc)}
                       </td>
@@ -411,7 +403,7 @@ function Requisitions() {
                       })()}
                       <td className={`${td} whitespace-nowrap text-right`}>
                         {(r.status === 'New' || r.status === 'In-Progress') && (
-                          <button className="text-red-500 hover:text-red-600 font-medium" onClick={() => cancel(r)}>Cancel</button>
+                          <button className="text-red-500 hover:text-red-600 font-medium" onClick={(e) => { e.stopPropagation(); cancel(r); }}>Cancel</button>
                         )}
                       </td>
                     </tr>

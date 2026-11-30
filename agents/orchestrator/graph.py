@@ -1,0 +1,149 @@
+"""The orchestration graph (LangGraph): ingest -> sub-agents in parallel -> validate and store."""
+from __future__ import annotations
+
+import operator
+import uuid
+from datetime import datetime, timezone
+from typing import Annotated, Any, Callable, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from common import db
+from common.base_agent import BaseAgent, PartialFailure
+from common.schema import Insight, validate_insight
+from common.tiers import ModelSpec, make_model, spec_for_tier, tier_for
+
+from .payload import build_master_payload
+from .registry import discover
+
+
+class State(TypedDict, total=False):
+    run_id: str
+    payload: dict[str, Any]
+    insights: Annotated[list, operator.add]
+    errors: Annotated[list, operator.add]
+    stored: int
+
+
+def new_run_id(now: datetime | None = None) -> str:
+    return f"{(now or datetime.now(timezone.utc)):%Y-%m-%dT%H:%MZ}-{uuid.uuid4().hex[:4]}"
+
+
+def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec | None]], model_factory: Callable[[ModelSpec], Any], db_path=None):
+    """Compiles the graph. ``models`` maps agent name -> {"execution": spec, "validation": spec or None}."""
+    def ingest(state: State) -> State:
+        conn = db.connect_ro(db_path)
+        try:
+            return {"payload": build_master_payload(conn, state["run_id"])}
+        finally:
+            conn.close()
+
+    def agent_node(agent: BaseAgent):
+        def node(state: State, config=None) -> State:
+            m = models[agent.name]
+            errors = []
+
+            def finish(insights):
+                out = []
+                for i in insights:
+                    d = i.model_dump()
+                    if m["validation"]:
+                        try:
+                            d["extensions"]["validation"] = agent.validate(i, state["payload"], model_factory(m["validation"]), m["validation"], config)
+                        except Exception as e:  # validation problems are reported, the insight is kept
+                            d["extensions"]["validation"] = {"model": m["validation"].model_id, "error": f"{type(e).__name__}: {e}"}
+                    out.append(d)
+                return out
+
+            try:
+                try:
+                    insights = agent.run(state["payload"], state["run_id"], model_factory(m["execution"]), m["execution"], config, db_path=db_path)
+                except PartialFailure as p:  # some insights were produced; keep them and report the rest
+                    insights, errors = p.insights, [{"agent": agent.name, "error": err} for err in p.errors]
+                return {"insights": finish(insights), "errors": errors}
+            except Exception as e:  # one failing agent must not stop the run
+                return {"errors": [{"agent": agent.name, "error": f"{type(e).__name__}: {e}"}]}
+        return node
+
+    def finalize(state: State) -> State:
+        valid, errors = [], []
+        for obj in state.get("insights", []):
+            try:
+                valid.append(validate_insight(obj))  # the shared contract is enforced before anything is stored
+            except ValueError as e:
+                errors.append({"agent": obj.get("agent", "?") if isinstance(obj, dict) else "?", "error": f"invalid insight: {e}"})
+        conn = db.connect_rw(db_path)
+        try:
+            stored = db.save_insights(conn, valid)
+        finally:
+            conn.close()
+        return {"stored": stored, "errors": errors}
+
+    g = StateGraph(State)
+    g.add_node("ingest", ingest)
+    g.add_node("finalize", finalize)
+    g.add_edge(START, "ingest")
+    for a in agents:
+        g.add_node(f"agent_{a.name}", agent_node(a))
+        g.add_edge("ingest", f"agent_{a.name}")
+        g.add_edge(f"agent_{a.name}", "finalize")
+    if not agents:
+        g.add_edge("ingest", "finalize")
+    g.add_edge("finalize", END)
+    return g.compile()
+
+
+def choose_models(agents: list[BaseAgent], cli_tiers: dict[str, str] | None, conn) -> tuple[dict, dict]:
+    """Per agent: --tier override > Settings > Agents > Configuration > AGENT_TIER_<NAME> / the agent's default tier."""
+    pricing, configured, tier_models = db.load_pricing(conn), db.load_agent_models(conn), db.load_tier_models(conn)
+    specs, summary = {}, {}
+    for a in agents:
+        cfg = configured.get(a.name, {})
+        if (cli_tiers or {}).get(a.name):
+            ex, source = spec_for_tier(tier_for(a.name, cli_tiers, a.default_tier), pricing, tier_models), "cli"
+        elif cfg.get("execution"):
+            ex, source = cfg["execution"], "config"
+        else:
+            ex, source = spec_for_tier(tier_for(a.name, None, a.default_tier), pricing, tier_models), "tier"
+        val = cfg.get("validation")
+        specs[a.name] = {"execution": ex, "validation": val}
+        summary[a.name] = {"execution": ex.model_id, "validation": val.model_id if val else None, "source": source}
+    return specs, summary
+
+
+def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_path=None, model_factory: Callable[[ModelSpec], Any] = make_model,
+        registry: dict[str, BaseAgent] | None = None) -> dict[str, Any]:
+    """Runs all implemented agents (or just ``only``) over the active requisitions and stores the insights."""
+    db_path = db.db_path(db_path)  # resolve the default (ATS_DB_PATH or middleware/data/ats.db) so every agent gets a real path
+    registry = registry if registry is not None else discover()
+    unknown = [n for n in (only or []) if n not in registry]
+    if unknown:
+        raise ValueError(f"unknown agent(s): {', '.join(unknown)}; available: {', '.join(registry)}")
+    chosen = [a for n, a in registry.items() if not only or n in only]
+    skipped = [a.name for a in chosen if not a.implemented]
+    agents = [a for a in chosen if a.implemented]
+
+    run_id = new_run_id()
+    conn = db.connect_rw(db_path)
+    try:
+        specs, chosen = choose_models(agents, tiers, conn)
+        db.start_run(conn, run_id, datetime.now(timezone.utc).isoformat(), chosen)
+    finally:
+        conn.close()
+    status, errors, stored, req_count = "failed", [], 0, 0
+    try:
+        graph = build_graph(agents, specs, model_factory, db_path)
+        final = graph.invoke({"run_id": run_id, "insights": [], "errors": []},
+                             config={"run_name": f"orchestrator {run_id}", "tags": ["ats-agents", run_id], "metadata": {"run_id": run_id, "models": chosen}})
+        errors, stored, req_count = final.get("errors", []), final.get("stored", 0), len(final["payload"]["requisitions"])
+        status = "partial" if errors else "completed"
+    except Exception as e:
+        errors = [{"agent": "orchestrator", "error": f"{type(e).__name__}: {e}"}]
+        raise
+    finally:
+        conn = db.connect_rw(db_path)
+        try:
+            db.finish_run(conn, run_id, datetime.now(timezone.utc).isoformat(), status, req_count, errors)
+        finally:
+            conn.close()
+    return {"run_id": run_id, "status": status, "requisitions": req_count, "insights_stored": stored, "models": chosen, "skipped_not_implemented": skipped, "errors": errors}

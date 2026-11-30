@@ -47,14 +47,8 @@ export class JdError extends Error {
 export const fillPrompt = (template, vars) =>
   template.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] !== undefined && vars[k] !== '' ? vars[k] : 'Not specified'));
 
-export async function generate({ title, role_family, level, quality, prompt } = {}) {
-  if (typeof title !== 'string' || !title.trim()) throw new JdError('title is required to generate a job description');
-  if (!ROLE_FAMILIES.includes(role_family)) throw new JdError(`role_family must be one of: ${ROLE_FAMILIES.join(', ')}`);
-  if (typeof level !== 'string' || !level.trim()) throw new JdError('level is required to generate a job description');
-  if (!QUALITIES.includes(quality)) throw new JdError(`quality must be one of: ${QUALITIES.join(', ')}`);
-  const template = typeof prompt === 'string' && prompt.trim() ? prompt : DEFAULT_PROMPTS[quality];
-  if (template.length > 8000) throw new JdError('prompt is too long (max 8000 characters)');
-
+// Sends one user prompt to the LLM and returns the trimmed text. Shared with skillset.js.
+export async function callLlm(content, maxTokens = 1500) {
   const key = process.env.OPENAI_API_KEY;
   if (!key) throw new JdError('OPENAI_API_KEY is not set. Add it to middleware/.env and restart the middleware.', 503);
 
@@ -63,8 +57,8 @@ export async function generate({ title, role_family, level, quality, prompt } = 
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-      max_tokens: 1500,
-      messages: [{ role: 'user', content: fillPrompt(template, { title: title.trim(), role_family, level }) }],
+      max_tokens: maxTokens,
+      messages: [{ role: 'user', content }],
     }),
   });
   const data = await res.json().catch(() => null);
@@ -72,4 +66,15 @@ export async function generate({ title, role_family, level, quality, prompt } = 
   const text = (data?.choices?.[0]?.message?.content || '').trim();
   if (!text) throw new JdError('LLM returned an empty response', 502);
   return text;
+}
+
+export async function generate({ title, role_family, level, quality, prompt } = {}) {
+  if (typeof title !== 'string' || !title.trim()) throw new JdError('title is required to generate a job description');
+  if (!ROLE_FAMILIES.includes(role_family)) throw new JdError(`role_family must be one of: ${ROLE_FAMILIES.join(', ')}`);
+  if (typeof level !== 'string' || !level.trim()) throw new JdError('level is required to generate a job description');
+  if (!QUALITIES.includes(quality)) throw new JdError(`quality must be one of: ${QUALITIES.join(', ')}`);
+  const template = typeof prompt === 'string' && prompt.trim() ? prompt : DEFAULT_PROMPTS[quality];
+  if (template.length > 8000) throw new JdError('prompt is too long (max 8000 characters)');
+
+  return callLlm(fillPrompt(template, { title: title.trim(), role_family, level }));
 }

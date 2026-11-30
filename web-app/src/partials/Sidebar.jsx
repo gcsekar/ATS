@@ -3,6 +3,7 @@ import { NavLink, useLocation } from "react-router-dom";
 
 import SidebarLinkGroup from "./SidebarLinkGroup";
 import logo from "../images/applicant_intake_logo.svg";
+import aiIcon from "../images/ai_sparkle_icon.svg";
 
 // Left nav menu. Sub-menu links all point to the home page for now; refine later.
 const menuItems = [
@@ -23,7 +24,7 @@ const menuItems = [
     icon: <path d="M9 6.855A3.502 3.502 0 0 0 8 0a3.5 3.5 0 0 0-1 6.855v1.656L5.534 9.65a3.5 3.5 0 1 0 1.229 1.578L8 10.267l1.238.962a3.5 3.5 0 1 0 1.229-1.578L9 8.511V6.855ZM6.5 3.5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Zm4.803 8.095c.005-.005.01-.01.013-.016l.012-.016a1.5 1.5 0 1 1-.025.032ZM3.5 11c.474 0 .897.22 1.171.563l.013.016.013.017A1.5 1.5 0 1 1 3.5 11Z" />,
     items: [
       { label: "Requisition", to: "/sourcing/requisition" },
-      { label: "Sourcing Flow", to: "/", placeholder: true },
+      { label: "Sourcing Flow", to: "/sourcing/flow" },
     ],
   },
   {
@@ -52,6 +53,16 @@ const settingsItems = [
     items: [
       { label: "SLA Targets", to: "/settings/sourcing/sla-targets" },
       { label: "Requisition Status", to: "/", placeholder: true },
+      { label: "Sourcing Channels", to: "/settings/sourcing/sourcing-channels" },
+    ],
+  },
+  {
+    label: "Agents",
+    base: "/settings/agents",
+    icon: <path d="M8 0a1 1 0 0 1 1 1v1.06A5 5 0 0 1 13 7v1h1a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h1V7a5 5 0 0 1 4-4.9V1a1 1 0 0 1 1-1ZM6 7a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm4 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z" />,
+    items: [
+      { label: "LLM Pricing", to: "/settings/agents/llm-pricing" },
+      { label: "Configuration", to: "/settings/agents/configuration" },
     ],
   },
   {
@@ -77,9 +88,18 @@ const settingsItems = [
   },
 ];
 
+// Historical Data section: same structure as Pages. Sub-menu links are placeholders for now.
+// Icons are reused from the Settings groups of the same name.
+const historicalItems = [
+  { label: "Sourcing", base: "/history/sourcing", icon: settingsItems[0].icon, items: [{ label: "Requisition History", to: "/history/sourcing/requisition-history" }] },
+  { label: "Candidate", base: "/history/candidate", icon: settingsItems[2].icon, items: [{ label: "Candidate History", to: "/", placeholder: true }] },
+  { label: "Interviewers", base: "/history/interviewers", icon: settingsItems[4].icon, items: [{ label: "Interview History", to: "/", placeholder: true }] },
+];
+
 const sections = [
   { title: "Pages", groups: menuItems },
   { title: "Settings", groups: settingsItems },
+  { title: "Historical Data", groups: historicalItems },
 ];
 
 function Sidebar({
@@ -171,7 +191,10 @@ function Sidebar({
               <span className="hidden lg:block lg:sidebar-expanded:hidden text-center w-6" aria-hidden="true">
                 •••
               </span>
-              <span className="lg:hidden lg:sidebar-expanded:block">{title}</span>
+              <span className="lg:hidden lg:sidebar-expanded:flex items-center gap-1">
+                {title}
+                {title === "Historical Data" && <img src={aiIcon} width={14} height={14} alt="AI" />}
+              </span>
             </h3>
             <ul className="mt-3">
               {groups.map((group) => {

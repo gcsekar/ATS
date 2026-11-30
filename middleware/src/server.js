@@ -2,6 +2,12 @@ import { createServer } from 'node:http';
 import * as reqs from './requisitions.js';
 import * as jd from './jd.js';
 import * as sla from './sla.js';
+import * as sourcing from './sourcing.js';
+import * as candidates from './candidates.js';
+import * as skillset from './skillset.js';
+import * as aisourcing from './aisourcing.js';
+import * as history from './history.js';
+import * as llm from './llm.js';
 
 const json = (res, status, body) => {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -20,7 +26,7 @@ const readBody = (req) => new Promise((resolve, reject) => {
 export const server = createServer(async (req, res) => {
   // Same-origin via the Vite proxy in dev; CORS kept permissive for local use.
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return json(res, 204);
 
@@ -57,9 +63,81 @@ export const server = createServer(async (req, res) => {
       return json(res, 405, { error: 'Method not allowed' });
     }
 
+    if (parts[0] === 'api' && parts[1] === 'history' && parts[2] === 'requisitions') {
+      if (parts.length === 4 && parts[3] === 'config' && req.method === 'GET') return json(res, 200, history.config());
+      if (parts.length === 3) {
+        if (req.method === 'GET') return json(res, 200, history.list());
+        if (req.method === 'POST') return json(res, 201, history.generate(await readBody(req)));
+        if (req.method === 'DELETE') { history.clear(); return json(res, 204); }
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'llm-pricing') {
+      if (parts.length === 2) {
+        if (req.method === 'GET') return json(res, 200, { providers: llm.PROVIDERS, tiers: llm.TIERS, models: llm.listModels() });
+        if (req.method === 'POST') return json(res, 201, llm.createModel(await readBody(req)));
+      }
+      if (parts.length === 3) {
+        if (req.method === 'PUT') {
+          const m = llm.updateModel(parts[2], await readBody(req));
+          return m ? json(res, 200, m) : json(res, 404, { error: 'Model not found' });
+        }
+        if (req.method === 'DELETE') return llm.removeModel(parts[2]) ? json(res, 204) : json(res, 404, { error: 'Model not found' });
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'agent-config') {
+      if (parts.length === 2 && req.method === 'GET') return json(res, 200, llm.listAgentConfig());
+      if (parts.length === 3 && req.method === 'PUT') {
+        const a = llm.updateAgentConfig(parts[2], await readBody(req));
+        return a ? json(res, 200, a) : json(res, 404, { error: 'Agent not found' });
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
     if (parts[0] === 'api' && parts[1] === 'sla-targets' && parts.length === 2) {
       if (req.method === 'GET') return json(res, 200, sla.get());
       if (req.method === 'PUT') return json(res, 200, sla.replace(await readBody(req)));
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'sourcing-channels') {
+      if (parts.length === 2) {
+        if (req.method === 'GET') return json(res, 200, { channels: sourcing.list(), options: sourcing.options() });
+        if (req.method === 'POST') return json(res, 201, sourcing.create(await readBody(req)));
+      }
+      if (parts.length === 3) {
+        if (req.method === 'PUT') {
+          const c = sourcing.update(parts[2], await readBody(req));
+          return c ? json(res, 200, c) : json(res, 404, { error: 'Sourcing channel not found' });
+        }
+        if (req.method === 'DELETE') {
+          return sourcing.remove(parts[2]) ? json(res, 204) : json(res, 404, { error: 'Sourcing channel not found' });
+        }
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'candidates' && parts.length === 3) {
+      if (parts[2] === 'skillset-prompts' && req.method === 'GET') return json(res, 200, { qualities: skillset.QUALITIES, prompts: skillset.DEFAULT_PROMPTS });
+      if (parts[2] === 'generate-skillset' && req.method === 'POST') return json(res, 200, { skill_desc: await skillset.generate(await readBody(req)) });
+      if (parts[2] === 'source-prompt' && req.method === 'GET') return json(res, 200, { prompt: aisourcing.DEFAULT_PROMPT, max_count: aisourcing.MAX_COUNT });
+      if (parts[2] === 'source' && req.method === 'POST') return json(res, 201, { candidates: await aisourcing.generate(await readBody(req)) });
+      if (req.method === 'GET') {
+        const c = candidates.detail(parts[2]);
+        return c ? json(res, 200, c) : json(res, 404, { error: 'Candidate not found' });
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+    if (parts[0] === 'api' && parts[1] === 'candidates' && parts.length === 4 && req.method === 'POST' && (parts[3] === 'advance' || parts[3] === 'reject')) {
+      const c = candidates[parts[3]](parts[2], await readBody(req));
+      return c ? json(res, 200, c) : json(res, 404, { error: 'Candidate not found' });
+    }
+    if (parts[0] === 'api' && parts[1] === 'candidates' && parts.length === 2) {
+      if (req.method === 'GET') return json(res, 200, candidates.list(new URL(req.url, 'http://localhost').searchParams.get('req_id') ?? undefined));
+      if (req.method === 'POST') return json(res, 201, candidates.create(await readBody(req)));
       return json(res, 405, { error: 'Method not allowed' });
     }
     json(res, 404, { error: 'Not found' });

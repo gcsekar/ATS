@@ -16,3 +16,16 @@ Data is stored in `middleware/data/ats.db` (git-ignored).
 
 ### AI job-description generation (KAN-7)
 Copy `middleware/.env.example` to `middleware/.env` and set `OPENAI_API_KEY` (optionally `OPENAI_MODEL`), then restart the middleware. `.env` is git-ignored.
+
+### Agents (KAN-25)
+Python agents (LangChain / LangGraph / LangSmith) live in `agents/`, one subfolder per agent. The orchestrator reads the active, non-historical requisitions from the SQLite database, builds one master payload (candidates, per-stage notes, baseline / current SLA and delays, sourcing channels) and sends it to every implemented sub-agent in parallel. All agents share one `run_id` and one output contract (`agents/common/schema.py`); insights are stored in `agent_insights`, runs in `agent_runs`.
+
+```bash
+cd agents && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env                                   # provider key, optional LangSmith
+.venv/bin/python -m orchestrator --list                # agents and their status
+.venv/bin/python -m orchestrator --print-payload       # the master payload, no model calls
+.venv/bin/python -m orchestrator --tier sourcing=medium --agent sourcing   # run, choosing each agent's model tier
+.venv/bin/python -m pytest                             # tests (fake model, no network)
+```
+Models are chosen per agent in the web app under Settings → Agents → Configuration (execution and validation LLM) and priced from Settings → Agents → LLM Pricing (USD per 1M tokens); the orchestrator reads both from the database. Agents without a configured model fall back to a tier (`small` by default); the model for each tier is the one tagged "Tier default" in LLM Pricing, otherwise `small` / `medium` / `large` map to models (`AGENT_MODEL_<TIER>`, default Claude Haiku / Sonnet / Opus 5.5); set a default per agent with `AGENT_TIER_<NAME>`. To add an agent, create `agents/<name>/agent.py` with a `BaseAgent` subclass and `AGENT = ...`. The `sourcing` agent (KAN-26) is implemented; rejection_pattern, panel_load, offer_insights and pipeline_health are registered placeholders.

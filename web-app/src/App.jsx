@@ -13,6 +13,11 @@ import './charts/ChartjsConfig';
 import Dashboard from './pages/Dashboard';
 import Requisitions from './pages/Requisitions';
 import SlaTargets from './pages/SlaTargets';
+import SourcingChannels from './pages/SourcingChannels';
+import SourcingFlow from './pages/SourcingFlow';
+import RequisitionHistory from './pages/RequisitionHistory';
+import LlmPricing from './pages/LlmPricing';
+import AgentConfiguration from './pages/AgentConfiguration';
 
 function App() {
 
@@ -29,7 +34,12 @@ function App() {
       <Routes>
         <Route exact path="/" element={<Dashboard />} />
         <Route path="/sourcing/requisition" element={<Requisitions />} />
+        <Route path="/sourcing/flow" element={<SourcingFlow />} />
+        <Route path="/history/sourcing/requisition-history" element={<RequisitionHistory />} />
+        <Route path="/settings/agents/llm-pricing" element={<LlmPricing />} />
+        <Route path="/settings/agents/configuration" element={<AgentConfiguration />} />
         <Route path="/settings/sourcing/sla-targets" element={<SlaTargets />} />
+        <Route path="/settings/sourcing/sourcing-channels" element={<SourcingChannels />} />
       </Routes>
     </>
   );

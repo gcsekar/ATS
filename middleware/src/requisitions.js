@@ -12,6 +12,7 @@ export const LEVELS = [
   { value: 'Chief Technology Officer (CTO)', desc: 'Owns overall technical vision, engineering strategy, and alignment with business goals.' },
 ];
 
+export const JD_QUALITIES = ['High', 'Medium', 'Low'];
 export const STATUSES = ['New', 'In-Progress', 'Canceled', 'Fulfilled'];
 
 export class ValidationError extends Error {
@@ -31,10 +32,11 @@ const toApi = (row) => row && {
   status: row.status,
   target_close_days: row.target_close_days,
   num_roles: row.num_roles,
+  jd_quality: row.jd_quality ?? null,
 };
 
 // "REQ-0007" (or "7") -> 7, otherwise null
-const parseId = (reqId) => {
+export const parseId = (reqId) => {
   const m = /^(?:REQ-)?(\d+)$/i.exec(String(reqId));
   return m ? Number(m[1]) : null;
 };
@@ -52,12 +54,15 @@ export function validateNew(body = {}) {
   // Number of roles to hire: defaults to 1 when omitted, must be a positive integer otherwise.
   const num_roles = body.num_roles === undefined ? 1 : body.num_roles;
   if (!Number.isInteger(num_roles) || num_roles <= 0) errors.num_roles = 'num_roles must be a positive integer (at least 1)';
+  // Quality of the job description: optional (null when it was written by hand).
+  const jd_quality = body.jd_quality === undefined || body.jd_quality === null || body.jd_quality === '' ? null : body.jd_quality;
+  if (jd_quality !== null && !JD_QUALITIES.includes(jd_quality)) errors.jd_quality = `jd_quality must be one of: ${JD_QUALITIES.join(', ')}`;
   if (Object.keys(errors).length) throw new ValidationError(errors);
-  return { title, skill_desc, role_family: body.role_family, level: body.level, target_close_days: days, num_roles };
+  return { title, skill_desc, role_family: body.role_family, level: body.level, target_close_days: days, num_roles, jd_quality };
 }
 
 export function list() {
-  return db.prepare('SELECT * FROM requisitions ORDER BY id DESC').all().map(toApi);
+  return db.prepare('SELECT * FROM requisitions WHERE is_history = 0 ORDER BY id DESC').all().map(toApi);
 }
 
 export function get(reqId) {
@@ -70,12 +75,14 @@ export function get(reqId) {
 export function create(body) {
   const v = validateNew(body);
   const r = db.prepare(
-    'INSERT INTO requisitions (title, skill_desc, role_family, level, target_close_days, num_roles) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(v.title, v.skill_desc, v.role_family, v.level, v.target_close_days, v.num_roles);
+    'INSERT INTO requisitions (title, skill_desc, role_family, level, target_close_days, num_roles, jd_quality) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(v.title, v.skill_desc, v.role_family, v.level, v.target_close_days, v.num_roles, v.jd_quality);
   return get(Number(r.lastInsertRowid));
 }
 
-// The only edit allowed on a requisition is cancelling it.
+// The only edit allowed on a requisition is cancelling it (KAN-20). Cancelling is a complete delete: the
+// requisition plus its candidates, stage history/feedback and rejections (interview details live in
+// stage_events) are removed from the database. Returns the requisition as it was, with status 'Canceled'.
 export function update(reqId, body = {}) {
   const current = get(reqId);
   if (!current) return null;
@@ -84,6 +91,18 @@ export function update(reqId, body = {}) {
     throw new ValidationError({ status: 'The only allowed edit is to cancel: send {"status":"Canceled"}' });
   }
   if (current.status === 'Fulfilled') throw new ValidationError({ status: 'A fulfilled requisition cannot be canceled' });
-  db.prepare("UPDATE requisitions SET status = 'Canceled' WHERE id = ?").run(parseId(reqId));
-  return get(reqId);
+  const id = parseId(reqId);
+  const cands = '(SELECT id FROM candidates WHERE req_id = ?)';
+  db.exec('BEGIN');
+  try {
+    db.prepare(`DELETE FROM rejections WHERE candidate_id IN ${cands}`).run(id);
+    db.prepare(`DELETE FROM stage_events WHERE candidate_id IN ${cands}`).run(id);
+    db.prepare('DELETE FROM candidates WHERE req_id = ?').run(id);
+    db.prepare('DELETE FROM requisitions WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return { ...current, status: 'Canceled' };
 }
