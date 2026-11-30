@@ -1,6 +1,7 @@
 """The orchestration graph (LangGraph): ingest -> sub-agents in parallel -> validate and store."""
 from __future__ import annotations
 
+import logging
 import operator
 import uuid
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ from common.tiers import ModelSpec, make_model, spec_for_tier, tier_for
 
 from .payload import build_master_payload
 from .registry import discover
+
+log = logging.getLogger(__name__)
 
 
 class State(TypedDict, total=False):
@@ -39,14 +42,28 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
             conn.close()
 
     def agent_node(agent: BaseAgent):
+        fallback_prompt = agent.system_prompt  # the agent's built-in prompt (prompt.md), used when the database has none or is unreachable
+
         def node(state: State, config=None) -> State:
             m = models[agent.name]
             errors = []
+            prompt = None
+            try:
+                conn = db.connect_ro(db_path)
+                try:
+                    prompt = db.load_default_prompt(conn, agent.name)
+                finally:
+                    conn.close()
+            except Exception:  # database unreachable or an older one without prompt versions: fall back to the agent's own prompt
+                log.warning("%s: default prompt not read from the database, using the built-in prompt", agent.name)
+            agent.system_prompt = prompt["prompt"] if prompt else fallback_prompt
 
             def finish(insights):
                 out = []
                 for i in insights:
                     d = i.model_dump()
+                    if prompt:
+                        d["extensions"]["prompt_version"] = {"id": prompt["id"], "name": prompt["name"]}
                     if m["validation"]:
                         try:
                             d["extensions"]["validation"] = agent.validate(i, state["payload"], model_factory(m["validation"]), m["validation"], config)

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Blocks commits that add API keys (OpenAI, Anthropic / Claude, LangSmith) or .env files.
+# Enable once per clone:  git config core.hooksPath .githooks
+# Bypass only if you are sure it is a false positive:  git commit --no-verify
+
+# Key formats: OpenAI (sk-..., sk-proj-...), Anthropic (sk-ant-...), LangSmith (lsv2_pt_..., lsv2_sk_..., ls__...).
+KEY_PATTERN='(sk-ant-[A-Za-z0-9_-]{16,}|sk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|lsv2_[a-z]{2}_[A-Za-z0-9_]{20,}|ls__[A-Za-z0-9]{20,})'
+# Any non-empty value given to these variables, whatever its format (placeholders such as <your-key> or xxxx are allowed).
+ASSIGN_PATTERN='(OPENAI|ANTHROPIC|CLAUDE|LANGSMITH|LANGCHAIN)_API_KEY[[:space:]]*[:=][[:space:]]*["'"'"']?[^[:space:]"'"'"'<]{12,}'
+PLACEHOLDER='(your|example|placeholder|changeme|xxxx|\*\*\*|\.\.\.|redacted)'
+
+fail=0
+report() { printf '  %s:%s  %s\n' "$1" "$2" "$3" >&2; fail=1; }
+
+# 1. .env files must never be committed (.env.example is fine).
+for f in $(git diff --cached --name-only --diff-filter=ACM); do
+  case "$(basename "$f")" in
+    .env|.env.*) case "$f" in *.example|*.sample|*.template) ;; *) report "$f" "-" "environment file; keep it out of git (add it to .gitignore)";; esac;;
+  esac
+done
+
+# 2. Scan only the lines being added.
+file=""; line=0
+git diff --cached --no-color -U0 --diff-filter=ACM | while IFS= read -r l; do
+  case "$l" in
+    '+++ b/'*) file=${l#+++ b/}; continue;;
+    '@@ '*) line=$(printf '%s' "$l" | sed -E 's/^@@ -[0-9,]+ \+([0-9]+).*/\1/'); continue;;
+    '+'*) added=${l#+}
+      hit=$(printf '%s' "$added" | grep -oE "$KEY_PATTERN" | head -1)
+      [ -z "$hit" ] && hit=$(printf '%s' "$added" | grep -oE "$ASSIGN_PATTERN" | grep -viE "$PLACEHOLDER" | head -1)
+      if [ -n "$hit" ]; then
+        masked=$(printf '%s' "$hit" | cut -c1-12)
+        printf '  %s:%s  looks like an API key (%s...)\n' "$file" "$line" "$masked" >&2
+        echo hit > "${TMPDIR:-/tmp}/.precommit-hit.$$"
+      fi
+      line=$((line + 1));;
+  esac
+done
+if [ -f "${TMPDIR:-/tmp}/.precommit-hit.$$" ]; then rm -f "${TMPDIR:-/tmp}/.precommit-hit.$$"; fail=1; fi
+
+if [ "$fail" -ne 0 ]; then
+  printf '\nCommit blocked: remove the key (use middleware/.env or agents/.env, which are git-ignored),\n' >&2
+  printf 'and revoke it if it was ever pushed. False positive? Use: git commit --no-verify\n' >&2
+  exit 1
+fi

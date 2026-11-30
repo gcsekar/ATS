@@ -7,7 +7,7 @@ import { ValidationError } from './requisitions.js';
 
 export const PROVIDERS = ['Anthropic', 'OpenAI'];
 export const TIERS = ['small', 'medium', 'large'];
-const AGENTS_DIR = process.env.AGENTS_DIR || resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
+export const AGENTS_DIR = process.env.AGENTS_DIR || resolve(dirname(fileURLToPath(import.meta.url)), '../../agents');
 const NOT_AGENTS = new Set(['common', 'orchestrator', 'tests']);
 
 const toApi = (r) => r && { id: r.id, provider: r.provider, model: r.model, model_id: r.model_id, input_cost: r.input_cost, cached_input_cost: r.cached_input_cost, output_cost: r.output_cost, default_tier: r.default_tier ?? null };

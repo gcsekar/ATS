@@ -198,15 +198,67 @@ function AiJdGenerator({ form, onGenerated }) { // onGenerated(text, quality)
   );
 }
 
+// Title input that suggests matching titles from Requisition History (any level, A-Z); choosing one fills title, role family and level.
+function TitleInput({ value, onChange, onPick, onOpenChange }) {
+  const [items, setItems] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const q = value.trim();
+
+  useEffect(() => {
+    if (!q) { setItems([]); return undefined; }
+    const ctl = new AbortController();
+    const t = setTimeout(() => {
+      fetch(`/api/history/requisitions/titles?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
+        .then((r) => (r.ok ? r.json() : []))
+        .then((d) => { setItems(d); setActive(-1); })
+        .catch(() => {});
+    }, 150);
+    return () => { clearTimeout(t); ctl.abort(); };
+  }, [q]);
+
+  const show = open && items.length > 0;
+  useEffect(() => { onOpenChange(show); }, [show, onOpenChange]);
+  const pick = (it) => { onPick(it); setOpen(false); };
+
+  const onKeyDown = (e) => {
+    if (!show) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => (a + 1) % items.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => (a <= 0 ? items.length - 1 : a - 1)); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(items[active]); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+  };
+
+  return (
+    <div className="relative">
+      <input className="form-input w-full" value={value} onChange={(e) => { onChange(e); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={onKeyDown} placeholder="e.g. Senior Backend Engineer" role="combobox" aria-expanded={show} aria-autocomplete="list" aria-controls="title-suggestions" autoComplete="off" />
+      {show && (
+        <ul id="title-suggestions" role="listbox" className="absolute z-10 mt-1 w-full max-h-60 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700/60 bg-white dark:bg-gray-800 shadow-lg py-1 text-sm">
+          <li className="px-3 py-1 text-xs text-gray-500 dark:text-gray-400" aria-hidden="true">Matching titles from Requisition History</li>
+          {items.map((it, i) => (
+            <li key={`${it.title}|${it.level}`} role="option" aria-selected={i === active} onMouseDown={(e) => { e.preventDefault(); pick(it); }}
+              className={`px-3 py-2 cursor-pointer ${i === active ? 'bg-violet-500/10' : 'hover:bg-gray-50 dark:hover:bg-gray-700/30'}`}>
+              <div className="font-medium text-gray-800 dark:text-gray-100">{it.title}</div>
+              <div className="text-xs text-gray-500 dark:text-gray-400">{it.role_family} · {it.level} · {it.requisitions} past {it.requisitions === 1 ? 'requisition' : 'requisitions'}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function RequisitionForm({ options, onClose, onCreated }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const jdReady = Boolean(form.title.trim() && form.role_family && form.level);
-  useCloseOnEscape(onClose);
+  useCloseOnEscape(onClose, !suggesting); // Esc closes the suggestions first
   const levelDesc = options.levels.find((l) => l.value === form.level)?.desc;
 
   const submit = async (e) => {
@@ -234,7 +286,8 @@ function RequisitionForm({ options, onClose, onCreated }) {
         <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">New requisition</h2>
 
         <Field label="Title" error={errors.title}>
-          <input className="form-input w-full" value={form.title} onChange={set('title')} placeholder="e.g. Senior Backend Engineer" />
+          <TitleInput value={form.title} onChange={set('title')} onOpenChange={setSuggesting}
+            onPick={(it) => setForm((f) => ({ ...f, title: it.title, role_family: it.role_family, level: it.level }))} />
         </Field>
         <div className="grid sm:grid-cols-2 gap-4">
           <Field label="Role family" error={errors.role_family}>

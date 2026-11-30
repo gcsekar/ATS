@@ -232,3 +232,16 @@ def test_extensions_json_is_parsed_and_merged_with_framework_fields(db_file):
     assert ins.extensions == {"bottlenecks": [{"cause": "other"}], "req_id": "REQ-1"} and ins.confidence == 1.0
     bad = FakeLLM(ModelOutput(recommendation="r", evidence=[], confidence=0.5, alternative=Alternative(description="d", tradeoff="t"), extensions_json="not json"))
     assert DemoAgent().insight_from([], "run-1", bad, __import__("common.tiers", fromlist=["ModelSpec"]).ModelSpec(provider="x", model_id="m")).extensions == {"unparsed_extensions": "not json"}
+
+
+def test_default_prompt_version_from_the_database_is_used_and_recorded(db_file):
+    c = sqlite3.connect(db_file)
+    c.execute("INSERT INTO agent_prompts (agent, name, prompt, is_base, is_default) VALUES ('demo', 'Base prompt', 'base text', 1, 0)")
+    c.execute("INSERT INTO agent_prompts (agent, name, prompt, is_base, is_default) VALUES ('demo', 'Terse', 'Be terse.', 0, 1)")
+    c.commit()
+    c.close()
+    llm = FakeLLM()
+    graph.run(db_path=db_file, model_factory=lambda spec: llm, registry={"demo": DemoAgent()})
+    assert llm.calls[0][0].content.startswith("Be terse.")
+    ext = json.loads(sqlite3.connect(db_file).execute("SELECT extensions FROM agent_insights").fetchone()[0])
+    assert ext["prompt_version"]["name"] == "Terse"

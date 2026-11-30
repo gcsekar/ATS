@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS llm_pricing (
 CREATE TABLE IF NOT EXISTS agent_config (
   agent TEXT PRIMARY KEY, execution_model_id INTEGER REFERENCES llm_pricing(id), validation_model_id INTEGER REFERENCES llm_pricing(id)
 );
+CREATE TABLE IF NOT EXISTS agent_prompts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL,
+  is_base INTEGER NOT NULL DEFAULT 0, is_default INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 CREATE INDEX IF NOT EXISTS idx_agent_insights_run ON agent_insights(run_id, agent);
 """
 
@@ -100,3 +104,9 @@ def load_agent_models(conn) -> dict:
     models = {r["id"]: spec_from_row(r) for r in conn.execute("SELECT * FROM llm_pricing")}
     return {r["agent"]: {"execution": models.get(r["execution_model_id"]), "validation": models.get(r["validation_model_id"])}
             for r in conn.execute("SELECT * FROM agent_config")}
+
+
+def load_default_prompt(conn, agent: str) -> dict | None:
+    """The prompt version chosen as default for the agent (Settings > Agents > Configuration > Prompts), or None."""
+    r = conn.execute("SELECT id, name, prompt FROM agent_prompts WHERE agent = ? AND is_default = 1", (agent,)).fetchone()
+    return dict(r) if r and r["prompt"].strip() else None

@@ -267,6 +267,14 @@ export function list() {
   return rows.map(toApi);
 }
 
+// Distinct historical (title, role family, level) combinations whose title contains `q`, A-Z; used to suggest titles for a new requisition.
+export function titles(q = '', limit = 50) {
+  const term = String(q).trim().replace(/[\\%_]/g, (c) => `\\${c}`);
+  if (!term) return [];
+  return db.prepare(`SELECT title, role_family, level, COUNT(*) AS requisitions FROM requisitions
+    WHERE is_history = 1 AND title LIKE ? ESCAPE '\\' GROUP BY title, role_family, level ORDER BY title COLLATE NOCASE, level LIMIT ?`).all(`%${term}%`, limit);
+}
+
 export const config = () => ({ defaults: DEFAULTS, max_total: MAX_TOTAL, max_profiles: MAX_PROFILES, titles: { Engineering: Object.keys(ENGINEERING_TITLES), 'Non-Engineering': Object.keys(NON_ENGINEERING_TITLES) } });
 
 export const isHistory = (reqId) => {

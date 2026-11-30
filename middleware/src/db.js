@@ -158,6 +158,22 @@ db.exec(`
     validation_model_id  INTEGER REFERENCES llm_pricing(id)
   );
 `);
+// Prompt versions per agent (KAN-30). The base prompt (is_base) comes from agents/<agent>/prompt.md and cannot be removed;
+// exactly one version per agent is the default, which the Python agents use.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS agent_prompts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent      TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    prompt     TEXT NOT NULL,
+    is_base    INTEGER NOT NULL DEFAULT 0,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (agent, name)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_prompt_default ON agent_prompts(agent) WHERE is_default = 1;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_prompt_base ON agent_prompts(agent) WHERE is_base = 1;
+`);
 // Which model is the default for each tier (small / medium / large); at most one model per tier.
 if (!db.prepare('PRAGMA table_info(llm_pricing)').all().some((c) => c.name === 'default_tier')) {
   db.exec("ALTER TABLE llm_pricing ADD COLUMN default_tier TEXT CHECK (default_tier IN ('small','medium','large'))");

@@ -513,3 +513,103 @@ test('KAN-29: LLM pricing CRUD and per-agent model configuration', async () => {
   await call('/api/agent-config/sourcing', 'PUT', { execution_model_id: null, validation_model_id: null });
   assert.equal((await call(`/api/llm-pricing/${made.id}`, 'DELETE')).status, 204);
 });
+
+test('KAN-30: prompt versions per agent: base prompt, copies, default, delete', async () => {
+  const list = await (await call('/api/agent-config/sourcing/prompts')).json();
+  assert.equal(list.length, 1);
+  assert.ok(list[0].is_base && list[0].is_default && list[0].prompt.includes('Sourcing agent')); // migrated from the agent
+  const base = list[0];
+
+  assert.equal((await call(`/api/agent-config/sourcing/prompts/${base.id}`, 'DELETE')).status, 400);
+  assert.equal((await call(`/api/agent-config/sourcing/prompts/${base.id}`, 'PUT', { prompt: 'x' })).status, 400);
+  assert.equal((await call('/api/agent-config/nope/prompts')).status, 404);
+
+  const copy = await (await call('/api/agent-config/sourcing/prompts', 'POST', { name: 'Shorter', copy_from: base.id })).json();
+  assert.equal(copy.prompt, base.prompt);
+  assert.ok(!copy.is_base && !copy.is_default);
+  assert.equal((await call('/api/agent-config/sourcing/prompts', 'POST', { name: 'shorter' })).status, 400); // duplicate name
+  assert.equal((await call('/api/agent-config/sourcing/prompts', 'POST', { name: '' })).status, 400);
+
+  const edited = await (await call(`/api/agent-config/sourcing/prompts/${copy.id}`, 'PUT', { name: 'Shorter v2', prompt: 'Be brief.', is_default: true })).json();
+  assert.deepEqual([edited.name, edited.prompt, edited.is_default], ['Shorter v2', 'Be brief.', true]);
+  const after = await (await call('/api/agent-config/sourcing/prompts')).json();
+  assert.deepEqual(after.map((p) => p.is_default), [false, true]); // only one default
+
+  assert.equal((await call(`/api/agent-config/sourcing/prompts/${copy.id}`, 'DELETE')).status, 204);
+  const reset = await (await call('/api/agent-config/sourcing/prompts')).json();
+  assert.equal(reset.length, 1);
+  assert.ok(reset[0].is_base && reset[0].is_default); // deleting the default falls back to the base prompt
+});
+
+test('KAN-31: dashboard view, tracked actions and review decisions', async () => {
+  const { db } = await import('./db.js');
+  const r = await (await call('/api/requisitions', 'POST', valid)).json();
+  const id = Number(r.req_id.slice(4));
+  db.prepare("UPDATE requisitions SET status = 'In-Progress' WHERE id = ?").run(id);
+  db.prepare("INSERT INTO sla_steps (parent_id, position, name, sla_days) VALUES (NULL, 90, 'Dash Interview', 2)").run();
+  db.prepare("INSERT INTO sla_steps (parent_id, position, name, sla_days) VALUES (NULL, 91, 'Dash Done', 5)").run(); // the last step is the terminal one
+  const ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
+  for (const days of [6, 5, 1]) {
+    const c = db.prepare("INSERT INTO candidates (req_id, source_channel, name, skill_desc) VALUES (?, 'LinkedIn', 'N', 'S')").run(id);
+    db.prepare("INSERT INTO stage_events (candidate_id, stage, entered_at) VALUES (?, 'Dash Interview', ?)").run(c.lastInsertRowid, ago(days));
+  }
+  const c2 = db.prepare("INSERT INTO candidates (req_id, source_channel, name, skill_desc) VALUES (?, 'LinkedIn', 'N', 'S')").run(id);
+  db.prepare("INSERT INTO stage_events (candidate_id, stage, entered_at) VALUES (?, 'Dash Interview', ?)").run(c2.lastInsertRowid, ago(3));
+  db.prepare("INSERT INTO rejections (candidate_id, stage, reason_code, rejected_at) VALUES (?, 'Dash Interview', 'Rejected: weak system design and coding', ?)").run(c2.lastInsertRowid, ago(2));
+  db.prepare("INSERT INTO rejections (candidate_id, stage, reason_code, rejected_at) VALUES (?, 'Dash Interview', 'zzz', ?)").run(c2.lastInsertRowid, ago(2));
+
+  const v = await (await call(`/api/dashboard?req_id=${r.req_id}`)).json();
+  const stage = v.pipeline.find((s) => s.stage === 'Dash Interview');
+  assert.equal(stage.candidates, 4);
+  assert.equal(stage.past_target, 3);
+  assert.equal(stage.status, 'Past target');
+  assert.equal(v.findings[0].stage, 'Dash Interview'); // ranked by impact
+  assert.match(v.findings[0].title, /slowing 3 candidates/);
+  assert.ok(v.findings[0].owner && v.findings[0].action && v.findings[0].confidence);
+  assert.equal(v.trust.level, 'Not checked'); // no agent insight yet
+  assert.equal(v.rejections.total, 2);
+  assert.equal(v.rejections.unclassified.count, 1);
+  assert.ok(v.rejections.unclassified.flagged);
+  assert.ok(v.validation.flagged.some((q) => q.kind === 'Rejection not categorised'));
+  assert.ok(v.requisitions.some((x) => x.req_id === r.req_id));
+
+  // a finding becomes a tracked action, once
+  const f = v.findings[0];
+  const body = { req_id: r.req_id, finding_key: f.key, title: f.title, owner: 'Engineering lead', due_date: '2026-12-31' };
+  assert.equal((await call('/api/dashboard/actions', 'POST', { ...body, owner: 'Nobody' })).status, 400);
+  const made = await call('/api/dashboard/actions', 'POST', body);
+  assert.equal(made.status, 201);
+  const act = await made.json();
+  assert.equal((await call('/api/dashboard/actions', 'POST', body)).status, 400);
+  assert.equal((await call(`/api/dashboard/actions/${act.id}`, 'PATCH', { status: 'Bogus' })).status, 400);
+  assert.equal((await (await call(`/api/dashboard/actions/${act.id}`, 'PATCH', { status: 'Done' })).json()).status, 'Done');
+  assert.equal((await call('/api/dashboard/actions/9999', 'PATCH', { status: 'Done' })).status, 404);
+  const v2 = await (await call(`/api/dashboard?req_id=${r.req_id}`)).json();
+  assert.equal(v2.findings[0].tracked.status, 'Done');
+  assert.equal(v2.totals.open_actions, 0);
+
+  // reviewer decisions
+  const item = v2.validation.flagged[0];
+  assert.equal((await call('/api/dashboard/review', 'POST', { req_id: r.req_id, item_key: item.key, decision: 'correct' })).status, 400); // note needed
+  assert.equal((await call('/api/dashboard/review', 'POST', { req_id: r.req_id, item_key: item.key, decision: 'dismiss' })).status, 200);
+  const v3 = await (await call(`/api/dashboard?req_id=${r.req_id}`)).json();
+  assert.equal(v3.validation.flagged.find((q) => q.key === item.key).decision, 'dismiss');
+
+  assert.equal((await call('/api/dashboard?req_id=REQ-9999')).status, 404);
+});
+
+test('history title suggestions: contains-match, any level, A-Z, wildcards escaped', async () => {
+  const { db } = await import('./db.js');
+  const ins = db.prepare("INSERT INTO requisitions (title, skill_desc, role_family, level, target_close_days, is_history) VALUES (?, 'x', ?, ?, 30, 1)");
+  ins.run('Senior Java Engineer', 'Engineering', 'Senior (L4–L5)');
+  ins.run('Java Architect', 'Engineering', 'Staff / Principal (L6–L8)');
+  ins.run('Java Architect', 'Engineering', 'Staff / Principal (L6–L8)');
+  ins.run('Marketing 100% Lead', 'Non-Engineering', 'Manager (EM)');
+  const get = async (q) => (await call(`/api/history/requisitions/titles?q=${encodeURIComponent(q)}`)).json();
+  const java = await get('java');
+  assert.deepEqual(java.map((t) => t.title), ['Java Architect', 'Senior Java Engineer']);
+  assert.equal(java[0].requisitions, 2);
+  assert.equal(java[0].role_family, 'Engineering');
+  assert.equal((await get('')).length, 0);
+  assert.equal((await get('%')).length, 1); // matches the literal % only
+});
