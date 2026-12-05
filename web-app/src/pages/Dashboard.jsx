@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import Sidebar from '../partials/Sidebar';
 import Header from '../partials/Header';
@@ -333,10 +333,23 @@ function Dashboard() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
 
-  const load = useCallback(() => api(`/api/dashboard?window=${windowDays}${reqId ? `&req_id=${reqId}` : ''}`)
-    .then((d) => { setData(d); setError(''); if (!reqId) setReqId(d.requisition.req_id); })
-    .catch((e) => setError(e.message)), [reqId, windowDays]);
+  const [reqs, setReqs] = useState([]);
+  const latest = useRef(0);
+
+  // Always the data of the selected requisition: a slower, older response must not overwrite a newer one.
+  const load = useCallback(() => {
+    const ticket = ++latest.current;
+    return api(`/api/dashboard?window=${windowDays}${reqId ? `&req_id=${reqId}` : ''}`)
+      .then((d) => {
+        if (ticket !== latest.current) return;
+        setData(d); setReqs(d.requisitions); setError('');
+        if (!reqId) setReqId(d.requisition.req_id);
+      })
+      .catch((e) => { if (ticket === latest.current) { setData(null); setError(e.message); } });
+  }, [reqId, windowDays]);
   useEffect(() => { load(); }, [load]);
+
+  const switching = data && reqId && data.requisition.req_id !== reqId; // the selection changed and its data has not arrived yet
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -347,10 +360,10 @@ function Dashboard() {
           <div className="px-4 sm:px-6 lg:px-8 py-8 w-full max-w-9xl mx-auto">
             <div className="sm:flex sm:justify-between sm:items-center mb-6">
               <h1 className="text-2xl md:text-3xl text-gray-800 dark:text-gray-100 font-bold mb-4 sm:mb-0">Dashboard</h1>
-              {data && (
+              {reqs.length > 0 && (
                 <label className="text-sm text-gray-600 dark:text-gray-300">Requisition{' '}
                   <select className="form-select ml-2" value={reqId} onChange={(e) => setReqId(e.target.value)}>
-                    {data.requisitions.map((r) => <option key={r.req_id} value={r.req_id}>{r.req_id} · {r.title}</option>)}
+                    {reqs.map((r) => <option key={r.req_id} value={r.req_id}>{r.req_id} · {r.title}</option>)}
                   </select>
                 </label>
               )}
@@ -358,10 +371,11 @@ function Dashboard() {
 
             {error && <div className="mb-4 px-4 py-3 rounded-lg text-sm bg-red-500/10 text-red-600">{error}</div>}
             {!data && !error && <p className="text-sm text-gray-500">Loading…</p>}
-            {!data && error && <p className="text-sm text-gray-500">There are no active requisitions to show yet. Create one under Sourcing → Requisition.</p>}
+            {!data && error && reqs.length === 0 && <p className="text-sm text-gray-500">There are no active requisitions to show yet. Create one under Sourcing → Requisition.</p>}
+            {switching && <p className="text-sm text-gray-500">Loading {reqId}…</p>}
 
-            {data && (
-              <>
+            {data && !switching && (
+              <React.Fragment key={data.requisition.req_id}>
                 <RunHeader data={data} onValidation={() => setTab('validation')} />
                 <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-700/60 mb-6">
                   {TABS.map(([k, label]) => (
@@ -375,8 +389,8 @@ function Dashboard() {
                 {tab === 'pipeline' && <Pipeline data={data} go={setTab} />}
                 {tab === 'issues' && <Issues data={data} reload={load} />}
                 {tab === 'rejections' && <Rejections data={data} windowDays={windowDays} setWindowDays={setWindowDays} />}
-                {tab === 'validation' && <Validation data={data} reqId={reqId} reload={load} />}
-              </>
+                {tab === 'validation' && <Validation data={data} reqId={data.requisition.req_id} reload={load} />}
+              </React.Fragment>
             )}
           </div>
         </main>

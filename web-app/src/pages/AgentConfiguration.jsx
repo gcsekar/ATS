@@ -124,6 +124,7 @@ function AgentConfiguration() {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState('');
   const [promptsFor, setPromptsFor] = useState(null);
+  const [savingTrace, setSavingTrace] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -151,6 +152,19 @@ function AgentConfiguration() {
     }
   };
 
+  const changeTrace = async (trace_mode) => {
+    setSavingTrace(true);
+    try {
+      const settings = await api('/settings', { method: 'PUT', body: JSON.stringify({ trace_mode }) });
+      setData((d) => ({ ...d, settings }));
+      setError('');
+    } catch (e) {
+      setError(e.details ? Object.values(e.details).join('; ') : e.message);
+    } finally {
+      setSavingTrace(false);
+    }
+  };
+
   const byId = new Map(data.models.map((m) => [m.id, m]));
   const th = 'px-4 py-3 text-left text-xs font-semibold uppercase text-gray-500 whitespace-nowrap';
   const td = 'px-4 py-3 text-sm text-gray-800 dark:text-gray-100 align-top';
@@ -174,6 +188,21 @@ function AgentConfiguration() {
               <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Choose the models each agent runs on. Changes save immediately and apply to the next agent run. Costs come from LLM Pricing, per 1M tokens.</p>
             </div>
             {error && <div className="mb-4 px-4 py-3 rounded-lg text-sm bg-red-500/10 text-red-600" role="alert">{error}</div>}
+            <div className="bg-white dark:bg-gray-800 shadow-xs rounded-xl p-5 mb-6">
+              <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">LangSmith traces</h2>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 mb-3">
+                Applies only when <code>LANGSMITH_TRACING=true</code> is set in <code>agents/.env</code>. Saved here and used from the next agent run.
+              </p>
+              <div role="radiogroup" aria-label="LangSmith trace size" className="space-y-2">
+                {[['full', 'Full traces', 'Everything is sent: complete prompts, candidate data and history. One run can be close to a megabyte, which may time out on a slow connection.'],
+                  ['compact', 'Smaller traces', 'Steps, models, token usage, timings and errors are kept, but text longer than 1,000 characters and lists longer than 5 items are shortened. Use this on slow or unreliable connections.']].map(([value, title, desc]) => (
+                  <label key={value} className="flex items-start gap-3 cursor-pointer">
+                    <input type="radio" name="trace_mode" className="form-radio mt-1" value={value} checked={(data.settings?.trace_mode ?? 'full') === value} disabled={savingTrace} onChange={() => changeTrace(value)} />
+                    <span><span className="font-medium text-gray-800 dark:text-gray-100">{title}</span><span className="block text-xs text-gray-500 dark:text-gray-400">{desc}</span></span>
+                  </label>
+                ))}
+              </div>
+            </div>
             <div className="bg-white dark:bg-gray-800 shadow-xs rounded-xl overflow-x-auto">
               <table className="table-auto w-full">
                 <thead className="border-b border-gray-100 dark:border-gray-700/60">

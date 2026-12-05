@@ -23,6 +23,7 @@ def main(argv=None) -> int:
     p.add_argument("--tier", action="append", default=[], metavar="AGENT=TIER", help="model tier (small|medium|large) for an agent; repeatable")
     p.add_argument("--agent", action="append", default=[], help="run only this agent; repeatable")
     p.add_argument("--db", help="SQLite database (default: ATS_DB_PATH or middleware/data/ats.db)")
+    p.add_argument("--trace", choices=["full", "compact"], help="what to send to LangSmith when tracing is on (default: Settings > Agents > Configuration)")
     p.add_argument("--print-payload", action="store_true", help="print the master payload as JSON and exit (no model calls)")
     p.add_argument("--list", action="store_true", help="list the agents and their status")
     a = p.parse_args(argv)
@@ -37,7 +38,7 @@ def main(argv=None) -> int:
         return 0
     try:
         tiers = dict(t.split("=", 1) for t in a.tier)
-        result = run(tiers=tiers, only=a.agent or None, db_path=a.db)
+        result = run(tiers=tiers, only=a.agent or None, db_path=a.db, trace_mode=a.trace)
     except (ValueError, FileNotFoundError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

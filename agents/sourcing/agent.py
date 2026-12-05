@@ -1,16 +1,12 @@
 """Sourcing agent (KAN-26): finds what is slowing candidates down in each active requisition's pipeline."""
 from __future__ import annotations
 
-import json
 import logging
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
-
-from common import db
-from common.base_agent import BaseAgent, PartialFailure
+from common.base_agent import BaseAgent
 from common.schema import Insight
 from common.tiers import ModelSpec
 
@@ -70,31 +66,12 @@ class SourcingAgent(BaseAgent):
 
     def run(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None = None, db_path=None) -> list[Insight]:
         """One insight per active requisition, each from its own model call."""
-        if db_path is None:
-            raise ValueError("the sourcing agent needs db_path to read historical requisitions")
-        insights, errors = [], []
-        conn = db.connect_ro(db_path)
-        try:
-            for req in payload["requisitions"]:
-                try:
-                    similar, match = similar_requisitions(conn, req)
-                    history = analyze(conn, similar, req)
-                    body = self.compact(req, payload["sourcing_channels"]) | {"history_benchmark": history, "sourcing_channels": payload["sourcing_channels"],
-                                                                              "sla_flow": payload["sla_flow"]}
-                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply with one insight following the required schema."),
-                                HumanMessage(content=f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}")]
-                    insights.append(self.insight_from(messages, run_id, llm, spec, config, extensions={
-                        "req_id": req["req_id"], "history": {"requisitions": len(similar), **match}, "candidates_analyzed": len(req["candidates"])}))
-                except Exception as e:  # one requisition failing must not stop the others
-                    log.warning("sourcing: %s failed: %s", req["req_id"], e)
-                    errors.append(f"{req['req_id']}: {type(e).__name__}: {e}")
-        finally:
-            conn.close()
-        if errors and not insights:
-            raise RuntimeError("; ".join(errors))
-        if errors:
-            raise PartialFailure(insights, errors)
-        return insights
+        def build(conn, req):
+            similar, match = similar_requisitions(conn, req)
+            body = self.compact(req, payload["sourcing_channels"]) | {"history_benchmark": analyze(conn, similar, req), "sourcing_channels": payload["sourcing_channels"],
+                                                                      "sla_flow": payload["sla_flow"]}
+            return body, {"history": {"requisitions": len(similar), **match}, "candidates_analyzed": len(req["candidates"])}
+        return self.per_requisition(payload, run_id, llm, spec, config, db_path, build)
 
 
 AGENT = SourcingAgent()

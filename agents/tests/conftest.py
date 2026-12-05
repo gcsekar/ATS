@@ -49,7 +49,7 @@ class FakeLLM:
             alternative=Alternative(description="Use the small tier.", tradeoff="Lower cost, less nuance."), extensions_json='{"k": 1}')
         self.calls = []
 
-    def with_structured_output(self, schema, include_raw=False):
+    def with_structured_output(self, schema, include_raw=False, method=None):
         outer = self
 
         class Runner:

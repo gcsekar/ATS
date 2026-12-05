@@ -9,7 +9,7 @@ from typing import Annotated, Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from common import db
+from common import db, tracing
 from common.base_agent import BaseAgent, PartialFailure
 from common.schema import Insight, validate_insight
 from common.tiers import ModelSpec, make_model, spec_for_tier, tier_for
@@ -129,7 +129,7 @@ def choose_models(agents: list[BaseAgent], cli_tiers: dict[str, str] | None, con
 
 
 def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_path=None, model_factory: Callable[[ModelSpec], Any] = make_model,
-        registry: dict[str, BaseAgent] | None = None) -> dict[str, Any]:
+        registry: dict[str, BaseAgent] | None = None, trace_mode: str | None = None) -> dict[str, Any]:
     """Runs all implemented agents (or just ``only``) over the active requisitions and stores the insights."""
     db_path = db.db_path(db_path)  # resolve the default (ATS_DB_PATH or middleware/data/ats.db) so every agent gets a real path
     registry = registry if registry is not None else discover()
@@ -144,14 +144,16 @@ def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_p
     conn = db.connect_rw(db_path)
     try:
         specs, chosen = choose_models(agents, tiers, conn)
+        trace_mode = trace_mode or db.load_trace_mode(conn)  # Settings > Agents > Configuration; --trace overrides it for one run
         db.start_run(conn, run_id, datetime.now(timezone.utc).isoformat(), chosen)
     finally:
         conn.close()
     status, errors, stored, req_count = "failed", [], 0, 0
+    traced = tracing.configure(trace_mode)
     try:
         graph = build_graph(agents, specs, model_factory, db_path)
         final = graph.invoke({"run_id": run_id, "insights": [], "errors": []},
-                             config={"run_name": f"orchestrator {run_id}", "tags": ["ats-agents", run_id], "metadata": {"run_id": run_id, "models": chosen}})
+                             config={"run_name": f"orchestrator {run_id}", "tags": ["ats-agents", run_id], "metadata": {"run_id": run_id, "models": chosen, "trace_mode": trace_mode}})
         errors, stored, req_count = final.get("errors", []), final.get("stored", 0), len(final["payload"]["requisitions"])
         status = "partial" if errors else "completed"
     except Exception as e:
@@ -163,4 +165,4 @@ def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_p
             db.finish_run(conn, run_id, datetime.now(timezone.utc).isoformat(), status, req_count, errors)
         finally:
             conn.close()
-    return {"run_id": run_id, "status": status, "requisitions": req_count, "insights_stored": stored, "models": chosen, "skipped_not_implemented": skipped, "errors": errors}
+    return {"run_id": run_id, "status": status, "requisitions": req_count, "insights_stored": stored, "models": chosen, "tracing": {"enabled": traced, "mode": trace_mode if traced else None}, "skipped_not_implemented": skipped, "errors": errors}

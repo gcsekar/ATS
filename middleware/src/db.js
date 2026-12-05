@@ -158,6 +158,8 @@ db.exec(`
     validation_model_id  INTEGER REFERENCES llm_pricing(id)
   );
 `);
+// Global agent settings (key/value), e.g. how much of each run is sent to LangSmith (trace_mode: full | compact).
+db.exec(`CREATE TABLE IF NOT EXISTS agent_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
 // Prompt versions per agent (KAN-30). The base prompt (is_base) comes from agents/<agent>/prompt.md and cannot be removed;
 // exactly one version per agent is the default, which the Python agents use.
 db.exec(`

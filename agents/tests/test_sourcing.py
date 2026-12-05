@@ -106,11 +106,11 @@ def test_sourcing_agent_keeps_good_insights_when_one_requisition_fails(db_file):
     class Flaky(FakeLLM):
         n = 0
 
-        def with_structured_output(self, schema, include_raw=False):
+        def with_structured_output(self, schema, include_raw=False, method=None):
             Flaky.n += 1
             if Flaky.n == 2:
                 raise RuntimeError("model down")
-            return super().with_structured_output(schema, include_raw)
+            return super().with_structured_output(schema, include_raw, method)
 
     result = graph.run(db_path=db_file, only=["sourcing"], model_factory=lambda spec: Flaky(), registry=discover())
     assert result["status"] == "partial" and result["insights_stored"] == 1

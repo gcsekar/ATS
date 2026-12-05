@@ -89,9 +89,20 @@ const describe = (name) => {
   return m ? m[1] : '';
 };
 
+export const TRACE_MODES = ['full', 'compact'];
+export const getTraceMode = () => db.prepare("SELECT value FROM agent_settings WHERE key = 'trace_mode'").get()?.value ?? 'full';
+
+// Settings that apply to every agent. trace_mode only has an effect when LANGSMITH_TRACING=true in agents/.env.
+export function updateAgentSettings(body = {}) {
+  if (!TRACE_MODES.includes(body.trace_mode)) throw new ValidationError({ trace_mode: `trace_mode must be one of: ${TRACE_MODES.join(', ')}` });
+  db.prepare("INSERT INTO agent_settings (key, value) VALUES ('trace_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(body.trace_mode);
+  return { trace_mode: getTraceMode() };
+}
+
 export function listAgentConfig() {
   const cfg = new Map(db.prepare('SELECT * FROM agent_config').all().map((r) => [r.agent, r]));
   return {
+    settings: { trace_mode: getTraceMode() },
     models: listModels(),
     agents: agentNames().map((a) => ({
       agent: a, description: describe(a),

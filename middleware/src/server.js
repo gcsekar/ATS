@@ -101,6 +101,7 @@ export const server = createServer(async (req, res) => {
         if (parts.length === 5 && req.method === 'DELETE') return prompts.remove(agent, parts[4]) ? json(res, 204) : nf();
         return json(res, 405, { error: 'Method not allowed' });
       }
+      if (parts.length === 3 && parts[2] === 'settings' && req.method === 'PUT') return json(res, 200, llm.updateAgentSettings(await readBody(req)));
       if (parts.length === 3 && req.method === 'PUT') {
         const a = llm.updateAgentConfig(parts[2], await readBody(req));
         return a ? json(res, 200, a) : json(res, 404, { error: 'Agent not found' });

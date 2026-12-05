@@ -613,3 +613,32 @@ test('history title suggestions: contains-match, any level, A-Z, wildcards escap
   assert.equal((await get('')).length, 0);
   assert.equal((await get('%')).length, 1); // matches the literal % only
 });
+
+test('agent settings: trace mode defaults to full, can be set to compact, rejects anything else', async () => {
+  assert.equal((await (await call('/api/agent-config')).json()).settings.trace_mode, 'full');
+  assert.equal((await call('/api/agent-config/settings', 'PUT', { trace_mode: 'tiny' })).status, 400);
+  assert.equal((await call('/api/agent-config/settings', 'PUT', {})).status, 400);
+  assert.equal((await (await call('/api/agent-config/settings', 'PUT', { trace_mode: 'compact' })).json()).trace_mode, 'compact');
+  assert.equal((await (await call('/api/agent-config')).json()).settings.trace_mode, 'compact');
+  await call('/api/agent-config/settings', 'PUT', { trace_mode: 'full' });
+});
+
+test('KAN-34: every built agent has a versioned prompt; the base follows prompt.md even if it was created empty', async () => {
+  const { db } = await import('./db.js');
+  for (const agent of ['rejection_pattern', 'offer_insights']) {
+    const list = await (await call(`/api/agent-config/${agent}/prompts`)).json();
+    assert.equal(list.length, 1);
+    assert.ok(list[0].is_base && list[0].is_default && list[0].prompt.length > 500, agent);
+  }
+  // a base created back when the agent was a placeholder is empty; listing it again refreshes it from prompt.md
+  db.prepare("UPDATE agent_prompts SET prompt = '' WHERE agent = 'offer_insights' AND is_base = 1").run();
+  const [base] = await (await call('/api/agent-config/offer_insights/prompts')).json();
+  assert.match(base.prompt, /Offer Insights agent/);
+  // copies are versions of their own and are not overwritten
+  const copy = await (await call('/api/agent-config/offer_insights/prompts', 'POST', { name: 'Brief', copy_from: base.id })).json();
+  await call(`/api/agent-config/offer_insights/prompts/${copy.id}`, 'PUT', { prompt: 'Be brief.', is_default: true });
+  const after = await (await call('/api/agent-config/offer_insights/prompts')).json();
+  assert.deepEqual(after.map((p) => [p.name, p.is_default]), [['Base prompt', false], ['Brief', true]]);
+  assert.equal(after[1].prompt, 'Be brief.');
+  await call(`/api/agent-config/offer_insights/prompts/${copy.id}`, 'DELETE');
+});

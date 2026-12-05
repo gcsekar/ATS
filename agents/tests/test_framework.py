@@ -72,7 +72,7 @@ def test_tier_precedence(monkeypatch):
 def test_registry_finds_the_five_agents():
     agents = discover()
     assert set(agents) == {"sourcing", "rejection_pattern", "panel_load", "offer_insights", "pipeline_health"}
-    assert [n for n, a in agents.items() if a.implemented] == ["sourcing"]
+    assert sorted(n for n, a in agents.items() if a.implemented) == ["offer_insights", "rejection_pattern", "sourcing"]
 
 
 class DemoAgent(BaseAgent):
@@ -124,7 +124,7 @@ def test_agent_configuration_from_the_database_drives_models_and_validation(db_f
     llms = {}
 
     class Verdicts(FakeLLM):
-        def with_structured_output(self, schema, include_raw=False):
+        def with_structured_output(self, schema, include_raw=False, method=None):
             if schema.__name__ == "Verdict":
                 outer = self
 
@@ -135,7 +135,7 @@ def test_agent_configuration_from_the_database_drives_models_and_validation(db_f
                                                                               "input_token_details": {"cache_read": 500}}),
                                 "parsed": schema(supported=False, issues=["evidence 1 is not in the data"])}
                 return R()
-            return super().with_structured_output(schema, include_raw)
+            return super().with_structured_output(schema, include_raw, method)
 
     result = graph.run(db_path=db_file, model_factory=lambda spec: llms.setdefault(spec.model_id, Verdicts()),
                        registry={"demo": DemoAgent()})
@@ -165,7 +165,7 @@ def test_tier_default_tagged_in_llm_pricing_is_used_when_not_configured(db_file)
 def test_run_with_no_implemented_agents_still_completes(db_file):
     placeholders = {n: a for n, a in discover().items() if not a.implemented}
     result = graph.run(db_path=db_file, model_factory=lambda s: FakeLLM(), registry=placeholders)
-    assert result["status"] == "completed" and result["insights_stored"] == 0 and len(result["skipped_not_implemented"]) == 4
+    assert result["status"] == "completed" and result["insights_stored"] == 0 and len(result["skipped_not_implemented"]) == 2
 
 
 def test_unknown_agent_is_rejected(db_file):

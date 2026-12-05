@@ -16,11 +16,17 @@ function inTransaction(fn) {
   try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
-// The first time an agent is seen, its base prompt is taken from agents/<agent>/prompt.md (empty for agents not built yet).
+// The base prompt always mirrors agents/<agent>/prompt.md (empty for agents not built yet). It is created the first time the agent
+// is seen and refreshed whenever the file changes, so a base created while the agent was a placeholder picks up the real prompt.
+// Copies made from it are never touched.
 function ensureBase(agent) {
-  if (db.prepare('SELECT 1 FROM agent_prompts WHERE agent = ? AND is_base = 1').get(agent)) return;
   const file = resolve(AGENTS_DIR, agent, 'prompt.md');
   const text = existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
+  const base = db.prepare('SELECT id, prompt FROM agent_prompts WHERE agent = ? AND is_base = 1').get(agent);
+  if (base) {
+    if (text && base.prompt !== text) db.prepare('UPDATE agent_prompts SET prompt = ? WHERE id = ?').run(text, base.id);
+    return;
+  }
   const hasDefault = db.prepare('SELECT 1 FROM agent_prompts WHERE agent = ? AND is_default = 1').get(agent);
   db.prepare('INSERT INTO agent_prompts (agent, name, prompt, is_base, is_default) VALUES (?, ?, ?, 1, ?)').run(agent, BASE_NAME, text, hasDefault ? 0 : 1);
 }

@@ -6,6 +6,7 @@ the model for the selected tier, the shared output contract, the run_id and the 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any
 
@@ -16,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .schema import CostOfInsight, Insight, ModelOutput, validate_insight
 from .tiers import ModelSpec, usd_estimate
 
+log = logging.getLogger(__name__)
 MAX_PAYLOAD_CHARS = 400_000  # guard against sending a huge payload by accident
 
 
@@ -65,10 +67,36 @@ class BaseAgent:
         produce several insights or need more data (``db_path`` is the SQLite database the orchestrator read)."""
         return [self.insight_from(self.build_messages(payload), run_id, llm, spec, config)]
 
+    def per_requisition(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None, db_path, build) -> list[Insight]:
+        """One insight per active requisition, each from its own model call. ``build(conn, req)`` returns the data
+        sent to the model and the extensions to store. One requisition failing does not stop the others."""
+        from . import db  # local import: db does not depend on agents
+        if db_path is None:
+            raise ValueError(f"the {self.name} agent needs db_path to read historical requisitions")
+        insights, errors = [], []
+        conn = db.connect_ro(db_path)
+        try:
+            for req in payload["requisitions"]:
+                try:
+                    body, extensions = build(conn, req)
+                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply with one insight following the required schema."),
+                                HumanMessage(content=f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}")]
+                    insights.append(self.insight_from(messages, run_id, llm, spec, config, extensions={"req_id": req["req_id"], **extensions}))
+                except Exception as e:
+                    log.warning("%s: %s failed: %s", self.name, req["req_id"], e)
+                    errors.append(f"{req['req_id']}: {type(e).__name__}: {e}")
+        finally:
+            conn.close()
+        if errors and not insights:
+            raise RuntimeError("; ".join(errors))
+        if errors:
+            raise PartialFailure(insights, errors)
+        return insights
+
     def insight_from(self, messages: list, run_id: str, llm, spec: ModelSpec, config: dict | None = None,
                      extensions: dict[str, Any] | None = None) -> Insight:
         """Calls the model once and wraps its answer in the shared contract (agent, run_id, cost_of_insight)."""
-        structured = llm.with_structured_output(ModelOutput, include_raw=True)
+        structured = llm.with_structured_output(ModelOutput, method="json_schema", include_raw=True)
         started = time.perf_counter()
         res = structured.invoke(messages, config=config)
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -94,7 +122,7 @@ class BaseAgent:
         """Second opinion from the configured validation model: is the insight supported by the data?
         The result is stored under ``extensions.validation``; a failing validator never drops the insight."""
         started = time.perf_counter()
-        res = llm.with_structured_output(Verdict, include_raw=True).invoke([
+        res = llm.with_structured_output(Verdict, method="json_schema", include_raw=True).invoke([
             SystemMessage(content="You check an analyst's recommendation against the data. Say whether it is supported and list any problems."),
             HumanMessage(content=f"Data (JSON):\n{json.dumps(self.prepare_input(payload), default=str, separators=(',', ':'))}\n\nInsight:\n{insight.model_dump_json()}"),
         ], config=config)

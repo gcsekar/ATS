@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS llm_pricing (
 CREATE TABLE IF NOT EXISTS agent_config (
   agent TEXT PRIMARY KEY, execution_model_id INTEGER REFERENCES llm_pricing(id), validation_model_id INTEGER REFERENCES llm_pricing(id)
 );
+CREATE TABLE IF NOT EXISTS agent_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_prompts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL,
   is_base INTEGER NOT NULL DEFAULT 0, is_default INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -110,3 +111,12 @@ def load_default_prompt(conn, agent: str) -> dict | None:
     """The prompt version chosen as default for the agent (Settings > Agents > Configuration > Prompts), or None."""
     r = conn.execute("SELECT id, name, prompt FROM agent_prompts WHERE agent = ? AND is_default = 1", (agent,)).fetchone()
     return dict(r) if r and r["prompt"].strip() else None
+
+
+def load_trace_mode(conn) -> str:
+    """How much of each run is sent to LangSmith: "full" (default) or "compact" (Settings > Agents > Configuration)."""
+    try:
+        r = conn.execute("SELECT value FROM agent_settings WHERE key = 'trace_mode'").fetchone()
+    except Exception:  # an older database without settings
+        return "full"
+    return r["value"] if r and r["value"] in ("full", "compact") else "full"
