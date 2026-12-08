@@ -2,8 +2,25 @@
 ## Project Overview
 This is Capstone project for a multi agent orchestrated Applicant Tracking System to streamline the talent sourcing process
 
-## Running locally
-One command starts both services (middleware on 3001, web app on 5173): `./start.sh`. If either port is already in use, whatever is listening on it is stopped first, then the service is started again. `./start.sh stop` stops them; `MIDDLEWARE_PORT` and `WEB_PORT` change the ports; logs are in `.logs/`. On Windows use `.\start.ps1` (PowerShell; `.\start.ps1 stop` stops them, and if scripts are blocked run `powershell -ExecutionPolicy Bypass -File .\start.ps1`). Both scripts also warn about missing LLM / LangSmith keys and create `agents/.venv` with the requirements when it does not exist. Or start them by hand:
+## Running locally (All in one command)
+
+Starts the middleware (API, default port 3001) and the web app (Vite, default port 5173).
+If a port is already in use, whatever is listening on it is stopped first, then the service is started again.
+
+   ./start.sh          start both (Ctrl+C stops both)
+   ./start.sh stop     stop whatever is listening on the two ports#   
+   ./start.sh restart  same as ./start.sh
+
+ Ports can be changed:  MIDDLEWARE_PORT=3101 WEB_PORT=5200 ./start.sh
+ Logs go to .logs/middleware.log and .logs/web-app.log
+
+ One command starts both services (middleware on 3001, web app on 5173): `./start.sh`. If either port is already in use, whatever is listening on it is stopped first, then the service is started again. `./start.sh stop` stops them; `MIDDLEWARE_PORT` and `WEB_PORT` change the ports; logs are in `.logs/`. On Windows use `.\start.ps1` (PowerShell; `.\start.ps1 stop` stops them, and if scripts are blocked run `powershell -ExecutionPolicy Bypass -File .\start.ps1`). 
+
+Running this command also install all Python prequisites as per the requirments.txt 
+
+## Running locally (One by one)
+
+Both scripts also warn about missing LLM / LangSmith keys and create `agents/.venv` with the requirements when it does not exist. Or start them by hand:
 Requisition feature (KAN-4) needs both processes:
 
 ```bash
@@ -13,7 +30,7 @@ cd middleware && npm start      # npm test runs the API tests
 # 2. Web app -> http://localhost:5173 (Vite proxies /api to the middleware)
 cd web-app && npm install && npm run dev
 ```
-Data is stored in `middleware/data/ats.db` (git-ignored).
+Data is stored in `middleware/data/ats.db`. Repo has pre populated data for testing purposes 
 
 ### AI job-description generation (KAN-7)
 Copy `middleware/.env.example` to `middleware/.env` and set `OPENAI_API_KEY` (optionally `OPENAI_MODEL`), then restart the middleware. `.env` is git-ignored.
