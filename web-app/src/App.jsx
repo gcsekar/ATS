@@ -12,6 +12,7 @@ import './charts/ChartjsConfig';
 
 // Import pages
 import Dashboard from './pages/Dashboard';
+import RunAnalysis from './pages/RunAnalysis';
 import Requisitions from './pages/Requisitions';
 import SlaTargets from './pages/SlaTargets';
 import SourcingChannels from './pages/SourcingChannels';
@@ -37,6 +38,7 @@ function App() {
     <>
       <Routes>
         <Route exact path="/" element={<Dashboard />} />
+        <Route path="/dashboard/run-analysis" element={<RunAnalysis />} />
         <Route path="/sourcing/requisition" element={<Requisitions />} />
         <Route path="/sourcing/flow" element={<SourcingFlow />} />
         <Route path="/history/sourcing/requisition-history" element={<RequisitionHistory />} />

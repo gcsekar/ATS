@@ -16,7 +16,7 @@ const menuItems = [
       </>
     ),
     base: "/",
-    items: [{ label: "Main", to: "/" }],
+    items: [{ label: "Main", to: "/" }, { label: "Run Analysis", to: "/dashboard/run-analysis" }],
   },
   {
     label: "Sourcing",
@@ -120,6 +120,18 @@ function Sidebar({
     return () => document.removeEventListener("keydown", keyHandler);
   });
 
+  // desktop: collapse the nav to its icon rail when the user clicks anywhere outside it
+  useEffect(() => {
+    if (!sidebarExpanded) return undefined;
+    const outsideHandler = (e) => {
+      if (!window.matchMedia("(min-width: 1024px)").matches) return; // on small screens the nav is an overlay with its own handling
+      if (sidebar.current && e.composedPath().includes(sidebar.current)) return;
+      setSidebarExpanded(false);
+    };
+    document.addEventListener("click", outsideHandler);
+    return () => document.removeEventListener("click", outsideHandler);
+  }, [sidebarExpanded]);
+
   useEffect(() => {
     localStorage.setItem("sidebar-expanded", sidebarExpanded);
     if (sidebarExpanded) {
@@ -181,7 +193,7 @@ function Sidebar({
             </h3>
             <ul className="mt-3">
               {groups.map((group) => {
-                const groupActive = group.base === "/" ? pathname === "/" : pathname.startsWith(group.base);
+                const groupActive = group.base === "/" ? pathname === "/" || pathname.startsWith("/dashboard") : pathname.startsWith(group.base);
                 return (
                   <SidebarLinkGroup key={`${title}-${group.label}`} activecondition={groupActive}>
                     {(handleClick, open) => (
