@@ -88,7 +88,7 @@ class PipelineHealthAgent(BaseAgent):
                 continue
             w = next((x for x in c["workflow"] if x["in_progress"]), None)
             if w and (w["sla_delay_days"] or 0) > 0:
-                out.append({"candidate_id": c["candidate_id"], "stage": w["stage"], "days_in_step": w["current_sla_days"], "sla_days": w["baseline_sla_days"],
+                out.append({"candidate_id": c["candidate_id"], "stage": w["stage"], "step_entered_at": w["entered_at"], "days_in_step": w["current_sla_days"], "sla_days": w["baseline_sla_days"],
                             "days_over_sla": w["sla_delay_days"], "latest_note": (w["notes"] or "")[:NOTE_CHARS] or None})
         return sorted(out, key=lambda x: -x["days_over_sla"])[:ATTENTION]
 

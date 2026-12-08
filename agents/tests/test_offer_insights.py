@@ -106,7 +106,7 @@ def test_agent_stores_one_insight_per_active_requisition(db_file):
     result = graph.run(db_path=db_file, only=["offer_insights"], model_factory=lambda spec: llm, registry=discover())
     assert result["status"] == "completed" and result["insights_stored"] == 1
     sent = json.dumps([m.content for call in llm.calls for m in call])
-    assert "active_offers" in sent and "decline_reasons" in sent and "history_benchmark" in sent and "Smith" not in sent
+    assert "this_requisition_offers" in sent and "decline_reasons" in sent and "history_benchmark" in sent and "Smith" not in sent
     row = sqlite3.connect(db_file).execute("SELECT agent, extensions FROM agent_insights").fetchone()
     assert row[0] == "offer_insights" and json.loads(row[1])["history"]["requisitions"] == 3
 

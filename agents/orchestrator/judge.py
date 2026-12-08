@@ -50,6 +50,31 @@ def _trim(text, n=MAX_TEXT):
     return text if not isinstance(text, str) or len(text) <= n else text[:n] + "…"
 
 
+MAX_FINDINGS = 6000   # characters of structured findings per insight
+
+
+def _shorten(v, n):
+    """Every string inside the findings cut to n characters, so a long list keeps all its entries instead of losing the last ones."""
+    if isinstance(v, str):
+        return _trim(v, n)
+    if isinstance(v, list):
+        return [_shorten(x, n) for x in v]
+    if isinstance(v, dict):
+        return {k: _shorten(x, n) for k, x in v.items()}
+    return v
+
+
+def fit_findings(ext: dict[str, Any], limit: int = MAX_FINDINGS) -> tuple[Any, bool]:
+    """The findings the judge sees: whole when they fit, otherwise with each text shortened (never the end cut off). Returns (findings, shortened)."""
+    if len(json.dumps(ext, default=str)) <= limit:
+        return ext, False
+    for n in (400, 250, 150, 90):
+        short = _shorten(ext, n)
+        if len(json.dumps(short, default=str)) <= limit:
+            return short, True
+    return {"truncated": _trim(json.dumps(ext, default=str), limit)}, True
+
+
 def digest(insights: list[dict], payload: dict[str, Any]) -> dict[str, Any]:
     """What the judge sees: each insight with its evidence, findings and the agent's own check, plus the key facts per requisition."""
     from sourcing.agent import SourcingAgent  # the same compact facts the agents were given
@@ -63,7 +88,7 @@ def digest(insights: list[dict], payload: dict[str, Any]) -> dict[str, Any]:
         v = i["extensions"].get("validation")
         out.append({"insight_id": i["id"], "agent": i["agent"], "req_id": i["extensions"].get("req_id"), "recommendation": _trim(i["recommendation"], 4000),
                     "confidence": i["confidence"], "evidence": [{k: _trim(x) for k, x in e.items()} for e in i["evidence"][:MAX_EVIDENCE]],
-                    "alternative": i["alternative"], "findings": json.loads(_trim(json.dumps(ext), 2500)) if len(json.dumps(ext)) <= 2500 else {"truncated": _trim(json.dumps(ext), 2500)},
+                    "alternative": i["alternative"], "findings": fit_findings(ext)[0], "findings_shortened": fit_findings(ext)[1],
                     "agent_check": ({"supported": v.get("supported"), "issues": [_trim(x, 300) for x in v.get("issues", [])], "error": v.get("error")} if v else None)})
     return {"requisition_facts": facts, "insights": out}
 

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import Sidebar from '../partials/Sidebar';
 import Header from '../partials/Header';
 import useCloseOnEscape from '../utils/useCloseOnEscape';
-import { Linkified as L, Pill, TRUST_TONE, Stat, TrustBadge, api, card, h2, pctText, plural, sub, usdText, when } from '../partials/dashboard/shared';
+import { Linkified as L, RequisitionLink, Pill, TRUST_TONE, Stat, TrustBadge, api, card, h2, pctText, plural, sub, usdText, when } from '../partials/dashboard/shared';
 
 // KAN-45: Run Analysis and Run Summary (KAN-35, KAN-36) moved off the Dashboard onto their own page. Behaviour is unchanged.
 
@@ -18,6 +18,10 @@ function Spark({ values, label }) {
   );
 }
 
+// "panel_load" -> "Panel Load"; the Rejection Reason agent's id is rejection_pattern.
+const AGENT_NAMES = { rejection_pattern: 'Rejection Reason' };
+const agentName = (id) => AGENT_NAMES[id] ?? String(id ?? '').split(/[_\s]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+
 function Verdict({ ok, yes, no }) {
   return <Pill tone={ok ? 'ok' : 'bad'}>{ok ? '✓' : '✕'} {ok ? yes : no}</Pill>;
 }
@@ -28,7 +32,7 @@ function InsightRow({ i }) {
   return (
     <div className={`${card} p-3 mb-3`}>
       <div className="flex flex-wrap items-center gap-2 mb-2 text-xs">
-        <Pill>{i.agent}</Pill>{i.req_id && <Pill>{i.req_id}</Pill>}<span className={sub}>Confidence {i.confidence_level}</span>
+        <Pill>{agentName(i.agent)}</Pill>{i.req_id && <Pill><RequisitionLink id={i.req_id} /></Pill>}<span className={sub}>Confidence {i.confidence_level}</span>
       </div>
       <p className="text-sm text-gray-800 dark:text-gray-100"><L text={i.recommendation} /></p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -244,6 +248,8 @@ function RunAnalysis({ initialRunId = 'latest' }) {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(true); // Requisition Actions Overview; choosing an agent tab collapses it
+  const [agentTab, setAgentTab] = useState(null); // the agent whose tab is open (the first one until chosen)
   const [expanded, setExpanded] = useState(false); // KAN-46: the run section is collapsed by default
   const [actionError, setActionError] = useState('');
   const latest = useRef(0);
@@ -277,7 +283,6 @@ function RunAnalysis({ initialRunId = 'latest' }) {
   const jgTone = jg.status === 'complete' ? 'ok' : jg.status === 'none' || jg.status === 'skipped' ? 'neutral' : 'bad';
   const jgLabelText = jg.status === 'complete' ? 'Complete' : jg.status === 'none' ? 'Not run' : jg.status;
   const needs = (i) => !i.judgment || !i.judgment.actionable || !i.judgment.grounded || i.judgment.unsupported_claims.length > 0 || i.agent_check?.supported === false;
-  const shown = d.insights.filter((i) => filter === 'all' || needs(i));
   const kpi = (label, value, note) => <Stat label={label} value={value} note={note} />;
 
   return (
@@ -339,7 +344,9 @@ function RunAnalysis({ initialRunId = 'latest' }) {
       </div>
 
       {(jg.top_actions.length > 0 || d.cross_agent_issues.length > 0 || jg.trust.reason) && (
-        <div className="grid lg:grid-cols-2 gap-3 mb-3">
+        <details open={overviewOpen} onToggle={(e) => setOverviewOpen(e.currentTarget.open)} className={`${card} p-3 mb-3`}>
+          <summary className="cursor-pointer font-medium text-gray-800 dark:text-gray-100">Requisition Actions Overview</summary>
+          <div className="mt-3 grid lg:grid-cols-2 gap-3">
           <div className={`${card} p-4`}>
             <div className={h2}>Top actions across all requisitions</div>
             {jg.top_actions.length ? <ol className="list-decimal pl-5 space-y-1 text-sm text-gray-800 dark:text-gray-100">{jg.top_actions.map((a, k) => <li key={k}><L text={a} /></li>)}</ol> : <p className="text-sm text-gray-600 dark:text-gray-300">None reported.</p>}
@@ -349,42 +356,59 @@ function RunAnalysis({ initialRunId = 'latest' }) {
             <div className={h2}>Where the agents disagree or overlap</div>
             {d.cross_agent_issues.length ? <ul className="list-disc pl-5 space-y-1 text-sm text-gray-800 dark:text-gray-100">{d.cross_agent_issues.map((a, k) => <li key={k}><L text={a} /></li>)}</ul> : <p className="text-sm text-gray-600 dark:text-gray-300">No contradictions or duplicated advice found.</p>}
           </div>
-        </div>
+          </div>
+        </details>
       )}
 
-      <div className={`${card} overflow-x-auto mb-3`}>
-        <div className="p-3 pb-0"><div className={h2}>By agent</div></div>
-        <table className="table-auto w-full text-sm">
-          <thead className="text-xs uppercase text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700/60">
-            <tr>{['Agent', 'Insights', 'Actionable', 'Backed by data', 'No unsupported claims', 'Own check passed', 'Cost'].map((c, k) => <th key={c} className={`px-3 py-1.5 text-left font-semibold whitespace-nowrap ${k === 0 ? 'w-[60%]' : ''}`}>{c}</th>)}</tr>
-          </thead>
-          <tbody>
-            {d.agents.map((a) => (
-              <tr key={a.agent} className="border-b border-gray-100 dark:border-gray-700/60 align-top">
-                <td className="px-3 py-2"><div className="font-medium text-gray-800 dark:text-gray-100">{a.agent}</div>{a.summary && <div className={sub}><L text={a.summary} /></div>}{a.concerns.map((c, k) => <div key={k} className="text-xs text-amber-700 dark:text-amber-400">⚠ <L text={c} /></div>)}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{a.insights}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{pctText(a.rates?.actionable_pct)}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{pctText(a.rates?.grounded_pct)}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{pctText(a.rates?.claims_free_pct)}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{pctText(a.own_check_supported_pct)}{a.own_check_n ? <span className={sub}> (n = {a.own_check_n})</span> : null}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{usdText(a.cost_usd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className={`${sub} p-3`}>Percentages are shares of the insights in this run, with sample sizes shown. Small runs move a lot with each insight.</p>
-      </div>
-
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className={h2 + ' mb-0'}>Every insight</div>
-        <div className="flex gap-2 text-sm" role="group" aria-label="Insight filter">
-          {[['all', `All (${d.insights.length})`], ['attention', `Needs attention (${d.insights.filter(needs).length})`]].map(([k, label]) => (
-            <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)} className={`btn-sm border-gray-200 dark:border-gray-700/60 ${filter === k ? 'bg-gray-900 text-gray-100 dark:bg-gray-100 dark:text-gray-800' : ''}`}>{label}</button>
-          ))}
-        </div>
-      </div>
-      {shown.length === 0 && <div className={`${card} p-4 text-sm mb-3`}>{d.insights.length ? 'Every insight passed all checks.' : 'This run produced no insights.'}</div>}
-      {shown.map((i) => <InsightRow key={i.id} i={i} />)}
+      {(() => {
+        const cur = d.agents.find((a) => a.agent === agentTab) ?? d.agents[0];
+        const mine = cur ? d.insights.filter((i) => i.agent === cur.agent) : [];
+        const mineShown = mine.filter((i) => filter === 'all' || needs(i));
+        const stat = (label, value) => <div><div className={sub}>{label}</div><div className="text-lg font-semibold text-gray-800 dark:text-gray-100">{value}</div></div>;
+        return (
+          <div className="mb-3">
+            <div className={`${h2} mb-2`}>By agent</div>
+            {d.agents.length === 0 ? <div className={`${card} p-4 text-sm`}>This run produced no insights.</div> : (
+              <>
+                <div className="flex flex-wrap gap-1 border-b border-gray-200 dark:border-gray-700/60" role="tablist" aria-label="Agents">
+                  {d.agents.map((a) => {
+                    const flagged = d.insights.filter((i) => i.agent === a.agent && needs(i)).length;
+                    return (
+                      <button key={a.agent} role="tab" aria-selected={a.agent === cur.agent} onClick={() => { setAgentTab(a.agent); setOverviewOpen(false); }}
+                        className={`px-3 py-2 text-sm font-medium -mb-px border-b-2 whitespace-nowrap ${a.agent === cur.agent ? 'border-violet-500 text-violet-600 dark:text-violet-400' : 'border-transparent text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-gray-100'}`}>
+                        {agentName(a.agent)}{flagged > 0 && <span className="ml-1.5 text-xs text-amber-700 dark:text-amber-400" title={`${plural(flagged, 'insight')} need attention`}>⚠ {flagged}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className={`${card} p-4 mt-3`} role="tabpanel">
+                  {cur.summary && <p className="text-sm text-gray-800 dark:text-gray-100"><L text={cur.summary} /></p>}
+                  {cur.concerns.map((c, k) => <div key={k} className="mt-1 text-sm text-amber-700 dark:text-amber-400">⚠ <L text={c} /></div>)}
+                  <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    {stat('Insights', cur.insights)}
+                    {stat('Actionable', pctText(cur.rates?.actionable_pct))}
+                    {stat('Backed by data', pctText(cur.rates?.grounded_pct))}
+                    {stat('No unsupported claims', pctText(cur.rates?.claims_free_pct))}
+                    {stat('Own check passed', <>{pctText(cur.own_check_supported_pct)}{cur.own_check_n ? <span className={sub}> (n = {cur.own_check_n})</span> : null}</>)}
+                    {stat('Cost', usdText(cur.cost_usd))}
+                  </div>
+                  <p className={`${sub} mt-3`}>Percentages are shares of this agent’s insights in this run, with sample sizes shown. Small runs move a lot with each insight.</p>
+                </div>
+                <div className="my-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className={h2 + ' mb-0'}>{agentName(cur.agent)} insights</div>
+                  <div className="flex gap-2 text-sm" role="group" aria-label="Insight filter">
+                    {[['all', `All (${mine.length})`], ['attention', `Needs attention (${mine.filter(needs).length})`]].map(([k, label]) => (
+                      <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)} className={`btn-sm border-gray-200 dark:border-gray-700/60 ${filter === k ? 'bg-gray-900 text-gray-100 dark:bg-gray-100 dark:text-gray-800' : ''}`}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+                {mineShown.length === 0 && <div className={`${card} p-4 text-sm mb-3`}>{mine.length ? 'Every insight passed all checks.' : 'This agent produced no insights in this run.'}</div>}
+                {mineShown.map((i) => <InsightRow key={i.id} i={i} />)}
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       <div className={`${card} p-4 mt-4`}>
         <div className={h2}>Trend over the last {plural(d.trend.length, 'judged run')}</div>

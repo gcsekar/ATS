@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 
 // Pieces shared by the Dashboard (requisition) page and the Run Analysis page.
 
@@ -86,7 +87,7 @@ function CandidateCard({ c, error }) {
 
 const POP_W = 352, GAP = 6, MARGIN = 8;
 
-export function CandidateLink({ id, children }) {
+function HoverLink({ noun, label, load, Card, onActivate, children }) {
   const ref = useRef(null);
   const popRef = useRef(null);
   const [open, setOpen] = useState(false);
@@ -95,7 +96,7 @@ export function CandidateLink({ id, children }) {
   const [error, setError] = useState('');
   const show = () => {
     setOpen(true);
-    if (!c) fetchCandidate(id).then(setC).catch((e) => setError(/not found/i.test(e.message) ? `${candKey(id)} was not found.` : e.message));
+    if (!c) load().then(setC).catch((e) => setError(/not found/i.test(e.message) ? `${label} was not found.` : e.message));
   };
 
   // Place the popup from its real size: below the link when it fits, else above, else beside; always inside the window.
@@ -122,22 +123,92 @@ export function CandidateLink({ id, children }) {
 
   return (
     <>
-      <span ref={ref} tabIndex={0} role="button" aria-label={`Candidate ${candKey(id)}, show details`} aria-expanded={open}
-        className="cursor-help text-violet-600 dark:text-violet-400 underline decoration-dotted underline-offset-2 hover:decoration-solid focus:outline-none focus-visible:ring-2 ring-violet-500 rounded-sm"
+      <span ref={ref} tabIndex={0} role="link" aria-label={`${noun} ${label}: details on hover, press Enter to open in Sourcing Flow`} aria-expanded={open}
+        className="cursor-pointer text-violet-600 dark:text-violet-400 underline decoration-dotted underline-offset-2 hover:decoration-solid focus:outline-none focus-visible:ring-2 ring-violet-500 rounded-sm"
         onMouseEnter={show} onMouseLeave={() => setOpen(false)} onFocus={show} onBlur={() => setOpen(false)}
-        onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>{children ?? candKey(id)}</span>
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen(false); onActivate(); }}
+        onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); else if (e.key === 'Enter') { e.preventDefault(); setOpen(false); onActivate(); } }}>{children ?? label}</span>
       {open && createPortal(
         <div ref={popRef} role="tooltip"
           style={{ position: 'fixed', left: pos?.left ?? 0, top: pos?.top ?? 0, width: pos?.w ?? POP_W, maxWidth: `calc(100vw - ${2 * MARGIN}px)`, maxHeight: `calc(100vh - ${2 * MARGIN}px)`, overflowY: 'auto', zIndex: 2147483000, visibility: pos ? 'visible' : 'hidden' }}
           className="pointer-events-none rounded-xl border border-gray-200 dark:border-gray-700/60 bg-white dark:bg-gray-800 shadow-lg p-3 text-xs font-normal normal-case tracking-normal whitespace-normal text-left">
-          <CandidateCard c={c} error={error} />
+          <Card c={c} error={error} />
         </div>, document.body)}
     </>
   );
 }
 
-// Text with every candidate id turned into a hover link.
+// Clicking a link opens that requisition in the Sourcing Flow view (a candidate opens the requisition it belongs to).
+const flowUrl = (reqId) => `/sourcing/flow?req=${encodeURIComponent(reqKey(reqId))}`;
+
+export function CandidateLink({ id, children }) {
+  const navigate = useNavigate();
+  const open = () => fetchCandidate(id).then((c) => c?.req_id && navigate(flowUrl(c.req_id))).catch(() => {});
+  return <HoverLink noun="Candidate" label={candKey(id)} load={() => fetchCandidate(id)} Card={CandidateCard} onActivate={open}>{children}</HoverLink>;
+}
+
+// ---------- Requisition hover: any REQ-nnnn in the text shows that requisition's details on hover or focus ----------
+
+const reqCache = new Map();
+const reqKey = (id) => (/^\d+$/.test(String(id)) ? `REQ-${String(id).padStart(4, '0')}` : String(id).toUpperCase());
+const fetchRequisition = (id) => {
+  const k = reqKey(id);
+  if (!reqCache.has(k)) reqCache.set(k, api(`/api/requisitions/${encodeURIComponent(k)}`).catch((e) => { reqCache.delete(k); throw e; }));
+  return reqCache.get(k);
+};
+
+function RequisitionCard({ c, error }) {
+  if (error) return <div className="text-red-600">{error}</div>;
+  if (!c) return <div className="text-gray-500">Loading requisition…</div>;
+  const row = (k, v) => v ? <div className="grid grid-cols-[6.5rem_1fr] gap-2"><dt className="text-gray-500 dark:text-gray-400">{k}</dt><dd className="text-gray-800 dark:text-gray-100">{v}</dd></div> : null;
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="font-semibold text-gray-800 dark:text-gray-100">{c.title} <span className="font-normal text-gray-500 dark:text-gray-400">· {c.req_id}</span></div>
+        <Pill tone={c.status === 'Canceled' ? 'bad' : c.status === 'Fulfilled' ? 'ok' : 'neutral'}>{c.status}</Pill>
+      </div>
+      <dl className="space-y-1">
+        {row('Role family', c.role_family)}
+        {row('Level', c.level)}
+        {row('Opened', shortDate(c.opened_at))}
+        {row('Target close', c.target_close_days ? `${c.target_close_days} days` : null)}
+        {row('Roles to fill', c.num_roles)}
+        {row('JD quality', c.jd_quality)}
+      </dl>
+      {c.skill_desc && <p className="mt-2 text-gray-600 dark:text-gray-300 line-clamp-4">{c.skill_desc}</p>}
+    </>
+  );
+}
+
+export function RequisitionLink({ id, children }) {
+  const navigate = useNavigate();
+  return <HoverLink noun="Requisition" label={reqKey(id)} load={() => fetchRequisition(id)} Card={RequisitionCard} onActivate={() => navigate(flowUrl(id))}>{children}</HoverLink>;
+}
+
+// Text with every candidate and requisition id turned into a hover link.
+// "CAND-10098, 10111, 10094 and 10093": the ids after the first are written without the prefix, so a list of bare numbers of the same
+// length that follows a CAND-/REQ- id (separated by commas, "and" or "/") is linked too.
+const ID_LIST = /\b((?:CAND|REQ)-)(\d{3,6})\b((?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*\/\s*)\d{3,6}\b)*)/gi;
+const link = (prefix, num, key) => (/^REQ/i.test(prefix) ? <RequisitionLink key={key} id={`${prefix}${num}`} /> : <CandidateLink key={key} id={`${prefix}${num}`} />);
+
 export function Linkified({ text }) {
   if (typeof text !== 'string' || !text) return text ?? null;
-  return text.split(/(\bCAND-\d{3,6}\b)/i).map((p, i) => (i % 2 ? <CandidateLink key={i} id={p} /> : p));
+  const out = [];
+  let last = 0, n = 0;
+  for (const m of text.matchAll(ID_LIST)) {
+    const [whole, prefix, num, tail] = m;
+    out.push(text.slice(last, m.index));
+    out.push(link(prefix, num, n++));
+    // keep the separators as text; link each following number only while it has the same length as the first id
+    const parts = tail.split(/(\d{3,6})/);
+    let stop = false;
+    parts.forEach((part, i) => {
+      if (i % 2 === 1 && !stop && part.length === num.length) { out.push(link(prefix, part, n++)); }
+      else if (i % 2 === 1) { stop = true; out.push(part); }
+      else out.push(part);
+    });
+    last = m.index + whole.length;
+  }
+  out.push(text.slice(last));
+  return out.map((x, i) => (typeof x === 'string' ? <React.Fragment key={`t${i}`}>{x}</React.Fragment> : x));
 }

@@ -89,7 +89,7 @@ class SourcingAgent(BaseAgent):
         for c in req["candidates"]:
             wf = []
             for w in c["workflow"]:
-                wf.append({"stage": w["stage"], "outcome": w["outcome"] or ("in progress" if w["in_progress"] else None), "baseline_sla_days": w["baseline_sla_days"],
+                wf.append({"stage": w["stage"], "entered_at": w["entered_at"], "outcome": w["outcome"] or ("in progress" if w["in_progress"] else None), "baseline_sla_days": w["baseline_sla_days"],
                            "current_sla_days": w["current_sla_days"], "sla_delay_days": w["sla_delay_days"], "notes": w["notes"]})
                 if w["baseline_sla_days"] is not None:
                     s = per_stage.setdefault(w["stage"], {"seen": 0, "delayed": 0, "delay_days": 0.0, "rejected": 0})

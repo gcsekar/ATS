@@ -42,6 +42,7 @@ Weigh the evidence in this order. Computed figures (statistics, rates, shares, c
 - Check the recommendation's numbers, names and claims against the computed data. A claim that matches the computed data is supported even if a remark about one candidate points the other way. A claim that rests only on a remark, against what the computed data shows, is not supported.
 - Figures that came from the statistics or from tool results are computed: accept them as given. Do not report a figure as unverifiable just because you cannot recompute it from the candidate details.
 - Do not report a point only because a remark disagrees with a computed figure.
+- A note is written when its step starts or ends and is not updated, so "today" or "in progress" in it refers to the date the step was entered, not the run date. Do not report a mismatch between such a note and the days in the step.
 
 Do not raise unnecessary alerts. Report only material problems: a statement contradicted by the computed data, a number, candidate, channel or interviewer that is not in the data, or evidence that does not say what is claimed. Wording and style, rounding, a different but reasonable emphasis, an alternative you would have preferred, and a confidence you would have set a little differently are not problems. A small sample is a reason to word a claim carefully, not a problem by itself unless the analyst presents it as certain. If there are no material problems, say supported and return an empty list. At most 5 problems, most important first, each one specific."""
 

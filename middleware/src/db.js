@@ -181,7 +181,7 @@ const SEED_REASONS = [
   ['OFR-COMPETE', 'Chose a competing offer with a stronger growth path', 'Offer', 'competing|growth'],
   ['SRC-CHANNEL', 'Sourced from a poor-fit channel', 'Sourcing', 'poor-fit|poor fit'],
   ['TECH-JD', 'Vague or unrealistic job description led to a mismatched profile', 'Job description', 'job description.*(vague|unrealistic|misaligned|did not accurately|expectations)|vague job description|vague or unrealistic|description.s vague'],
-  ['TECH-STACK', 'Missing several required technologies', 'Technical', 'missing several required|lacked several technologies|required technologies'],
+  ['TECH-STACK', 'Missing several required technologies', 'Technical', 'missing several required|lacked several technologies|required technologies|missing key technical|lack(ed|s)? core technical'],
   ['TECH-DESIGN', 'Weak system design and problem solving for the level', 'Technical', 'system design|problem[- ]solving'],
   ['TECH-CODE', 'Poor code quality or limited core concepts in the coding exercise', 'Technical', 'coding exercise|code quality'],
   ['TECH-SHALLOW', 'Core technical skills too shallow, gaps in fundamentals', 'Technical', 'too shallow|fundamentals'],

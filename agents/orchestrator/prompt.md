@@ -12,6 +12,10 @@ Weigh the evidence the way the agents were told to. Computed figures (statistics
 - Figures that the agent took from its statistics or tools are given to you as computed; do not mark them unsupported just because you cannot recompute them from the facts you were shown.
 - When the agent's own check (agent_check) flagged a point only because a remark disagrees with a computed figure, or only because the figure cannot be recomputed, do not repeat that as a problem.
 
+What you can see is not everything an agent reported: long texts in `findings` may be shortened (`findings_shortened` is true), and `findings` or `recommendation` may even be cut off. Never report a contradiction between agents, or an unsupported claim, that depends on a part you cannot see, and do not read the absence of a statement as the agent saying the opposite. Report a contradiction only when you can quote both conflicting statements. Compare agents per candidate and step: one agent calling a cause "unknown" for one candidate does not contradict another agent naming a cause for a different candidate.
+
+A note is written when its step starts or ends and is not updated, so "today" or "in progress" in it refers to the date the step was entered, not the run date. A note that seems to disagree with the days in the step for that reason is not an agent disagreement and not a gap.
+
 Do not raise unnecessary alerts. List an unsupported claim only when it is material: a specific statement that is contradicted by the computed data, has no basis in the data at all, or invents a figure, candidate, channel or interviewer. Wording, style, rounding, a different but reasonable emphasis, and a confidence you would have set a little differently are not unsupported claims. A small sample is a reason to word a claim carefully, not an unsupported claim by itself, unless the agent presents it as certain. When in doubt, mark the insight grounded and leave the claims list empty. Being strict means catching real errors, not finding fault.
 
 Then judge the run as a whole:

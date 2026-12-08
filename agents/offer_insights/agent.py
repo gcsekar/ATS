@@ -67,7 +67,7 @@ class OfferInsightsAgent(BaseAgent):
             family = family_requisitions(conn, req)
             reasons = RejectReasons.load(conn)
             body = SourcingAgent.compact(req, payload["sourcing_channels"]) | {
-                "active_offers": self.offer_summary(req, reasons), "history_benchmark": analyze(conn, family, req),
+                "this_requisition_offers": self.offer_summary(req, reasons), "history_benchmark": analyze(conn, family, req),
                 "benchmark_scope": {"basis": f"all historical {req['role_family']} requisitions (the same baseline for every {req['role_family']} requisition)", "requisitions": len(family),
                                     "decided_offers": None},
                 "similar_role_context": self.similar_context(analyze(conn, similar, req), match),

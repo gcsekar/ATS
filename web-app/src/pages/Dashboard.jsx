@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useSearchParams } from 'react-router-dom';
+
 import Sidebar from '../partials/Sidebar';
 import Header from '../partials/Header';
-import { Linkified as L, CandidateLink, Pill, Stat, TRUST_TONE, TrustBadge, api, card, h2, plural, sub, when } from '../partials/dashboard/shared';
+import { Linkified as L, CandidateLink, RequisitionLink, Pill, Stat, TRUST_TONE, TrustBadge, api, card, h2, plural, sub, when } from '../partials/dashboard/shared';
 
 // KAN-31: one data model from /api/dashboard, shown as several views for hiring managers and recruiters.
 // "What happened" (run) and "how much to trust it" (validation) are kept apart, with a trust badge on every screen.
@@ -22,7 +24,7 @@ function RunHeader({ data, onValidation }) {
     <div className={`${card} p-3`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="text-lg font-semibold text-gray-800 dark:text-gray-100">{r.title} · {r.req_id}</div>
+          <div className="text-lg font-semibold text-gray-800 dark:text-gray-100">{r.title} · <RequisitionLink id={r.req_id} /></div>
           <div className={sub}>
             {r.level} · open {plural(r.days_open, 'day')} (target {r.target_close_days}) · data as of {when(h.data_as_of)} · last run {when(h.last_run_at)}
           </div>
@@ -54,25 +56,21 @@ function SummaryPanels({ data, onValidation, collapsed, onToggle }) {
   const pastNames = data.pipeline.filter((s) => s.status === 'Past target').map((s) => s.stage);
   // An 8-column, 2-row grid: the requisition takes 4 columns across both rows; each of the four stats takes one 2-column cell in the other half.
   const cell = 'lg:col-span-2 [&>div]:h-full';
-  const toggle = (
-    <button type="button" className="btn-sm border-gray-200 dark:border-gray-700/60 text-violet-600" aria-expanded={!collapsed} onClick={onToggle}>
-      {collapsed ? 'Show summary ▾' : 'Hide summary ▴'}
-    </button>
-  );
-  if (collapsed) {
-    return (
-      <div className={`${card} px-3 py-2 mb-3 flex flex-wrap items-center justify-between gap-2`}>
-        <div className="text-sm text-gray-800 dark:text-gray-100">
-          <span className="font-semibold">{r.title} · {r.req_id}</span>
-          <span className={`${sub} ml-3`}>{t.active} active · {t.stages_past_target} stages past target · {t.open_actions} open actions · {data.rejections.total} rejections ({data.rejections.window_days} days) · Trust: {data.trust.level}</span>
-        </div>
-        {toggle}
-      </div>
-    );
-  }
+  // One dropdown around the whole section: the summary line stays visible, the panels fold away inside it (no separate button row).
   return (
-    <div className="mb-3">
-      <div className="flex justify-end mb-2">{toggle}</div>
+    <details open={!collapsed} onToggle={(e) => onToggle(!e.currentTarget.open)} className="mb-3 group">
+      <summary className={`${card} px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer list-none [&::-webkit-details-marker]:hidden`}>
+        <div className="text-sm text-gray-800 dark:text-gray-100">
+          {collapsed ? (
+            <>
+              <span className="font-semibold">{r.title} · <RequisitionLink id={r.req_id} /></span>
+              <span className={`${sub} ml-3`}>{t.active} active · {t.stages_past_target} stages past target · {t.open_actions} open actions · {data.rejections.total} rejections ({data.rejections.window_days} days) · Trust: {data.trust.level}</span>
+            </>
+          ) : <span className="font-semibold">Requisition summary</span>}
+        </div>
+        <span className="text-sm text-violet-600">{collapsed ? 'Show summary ▾' : 'Hide summary ▴'}</span>
+      </summary>
+      <div className="mt-3">
       <div className="grid grid-cols-2 lg:grid-cols-8 gap-3">
       <div className="col-span-2 lg:col-span-4 lg:row-span-2 [&>div]:h-full"><RunHeader data={data} onValidation={onValidation} /></div>
       <div className={cell}><Stat label="Active candidates" value={t.active} note={`${t.candidates} submitted, ${t.rejected} rejected`} /></div>
@@ -80,7 +78,8 @@ function SummaryPanels({ data, onValidation, collapsed, onToggle }) {
       <div className={cell}><Stat label="Open actions" value={t.open_actions} note={t.open_actions ? 'Follow up in Issues & Actions' : 'Nothing waiting'} /></div>
       <div className={cell}><Stat label={`Rejections, last ${data.rejections.window_days} days`} value={data.rejections.total} note="See Rejection for reasons" /></div>
       </div>
-    </div>
+      </div>
+    </details>
   );
 }
 
@@ -380,7 +379,8 @@ function Dashboard() {
   const [tab, setTab] = useState('overview');
   const [collapsed, setCollapsed] = useState(false); // the summary panels fold away once a tab is chosen, so the tab content is higher up
   const pick = (k) => { setTab(k); setCollapsed(true); };
-  const [reqId, setReqId] = useState('');
+  const [searchParams] = useSearchParams();
+  const [reqId, setReqId] = useState(searchParams.get('req') || ''); // ?req=REQ-0007 opens that requisition (from Sourcing Flow)
   const [windowDays, setWindowDays] = useState(30);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -429,7 +429,7 @@ function Dashboard() {
 
             {data && !switching && (
               <React.Fragment key={data.requisition.req_id}>
-                <SummaryPanels data={data} onValidation={() => pick('validation')} collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
+                <SummaryPanels data={data} onValidation={() => pick('validation')} collapsed={collapsed} onToggle={setCollapsed} />
                 <RequisitionHealth data={data} />
                 <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-700/60 mb-3">
                   {TABS.map(([k, label]) => (

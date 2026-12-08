@@ -64,7 +64,7 @@ class PanelLoadAgent(BaseAgent):
             deadline = to_pacific(w["entered_at"]) + timedelta(days=baseline)
             cid = int(c["candidate_id"].split("-")[1])
             entry = {"candidate_id": c["candidate_id"], "status": "missed" if remaining < 0 else "at_risk", "current_stage": w["stage"], "next_stage": nxt,
-                     "baseline_sla_days": baseline, "days_in_step": round(taken, 2), "days_remaining": remaining, "sla_deadline": deadline.strftime(FMT),
+                     "step_entered_at": w["entered_at"], "baseline_sla_days": baseline, "days_in_step": round(taken, 2), "days_remaining": remaining, "sla_deadline": deadline.strftime(FMT),
                      "interview_needed_now": interview_type_for(req["role_family"], w["stage"]), "interview_needed_next": interview_type_for(req["role_family"], nxt),
                      "interview_booked_for_current_step": booked.get((cid, w["stage"])),
                      "latest_note": (w["notes"] or "")[:NOTE_CHARS] or None}

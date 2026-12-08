@@ -600,6 +600,7 @@ function SourcingFlow() {
   const [searchParams, setSearchParams] = useSearchParams();
   const selected = searchParams.get('req') || '';
   const setSelected = (v) => setSearchParams(v ? { req: v } : {}, { replace: true });
+  const [hasRun, setHasRun] = useState(false); // at least one agent run exists, so the Dashboard has something to show
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -631,6 +632,8 @@ function SourcingFlow() {
   useEffect(() => { loadCandidates(selected); }, [selected, loadCandidates]);
 
   const isActive = (r) => r.status === 'New' || r.status === 'In-Progress';
+  useEffect(() => { get('/api/dashboard/runs').then((r) => setHasRun(Array.isArray(r) && r.length > 0)).catch(() => setHasRun(false)); }, []);
+
   const req = requisitions.find((r) => r.req_id === selected);
   // Dropdown offers active requisitions, plus the one opened from the Requisitions page even if it is no longer active.
   const choices = requisitions.filter((r) => isActive(r) || r.req_id === selected);
@@ -729,9 +732,14 @@ function SourcingFlow() {
                     {choices.map((r) => <option key={r.req_id} value={r.req_id}>{r.req_id} · {r.title} ({r.status})</option>)}
                   </select>
                 </div>
+                <div className="flex shrink-0 gap-2">
+                {selected && hasRun
+                  ? <Link to={`/?req=${encodeURIComponent(selected)}`} className="btn shrink-0 border-gray-200 dark:border-gray-700/60 text-gray-800 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600">Dashboard</Link>
+                  : <button type="button" disabled className="btn shrink-0 border-gray-200 dark:border-gray-700/60 text-gray-400 dark:text-gray-600 cursor-not-allowed" title={selected ? 'No agent run yet, so the Dashboard has nothing to show' : 'Select a requisition first'}>Dashboard</button>}
                 <Link to="/sourcing/requisition" className="btn shrink-0 border-gray-200 dark:border-gray-700/60 text-gray-800 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600">
                   View all Requisition
                 </Link>
+                </div>
               </div>
               {req && (
                 <div className="text-xs mt-2 text-gray-500 dark:text-gray-400">
