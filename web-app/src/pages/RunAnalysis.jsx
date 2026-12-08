@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import Sidebar from '../partials/Sidebar';
 import Header from '../partials/Header';
 import useCloseOnEscape from '../utils/useCloseOnEscape';
-import { Linkified as L, Pill, Stat, TrustBadge, api, card, h2, pctText, plural, sub, usdText, when } from '../partials/dashboard/shared';
+import { Linkified as L, Pill, TRUST_TONE, Stat, TrustBadge, api, card, h2, pctText, plural, sub, usdText, when } from '../partials/dashboard/shared';
 
 // KAN-45: Run Analysis and Run Summary (KAN-35, KAN-36) moved off the Dashboard onto their own page. Behaviour is unchanged.
 
@@ -204,12 +205,46 @@ function RunSummary({ onOpen }) {
   );
 }
 
+// KAN-46: a popup under its child, shown on hover or focus; placed from its measured size and kept inside the window.
+function HoverNote({ title, notes, children }) {
+  const anchor = useRef(null);
+  const pop = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  useEffect(() => {
+    if (!open) { setPos(null); return undefined; }
+    const place = () => {
+      if (!anchor.current || !pop.current) return;
+      const a = anchor.current.getBoundingClientRect(), h = pop.current.offsetHeight, w = pop.current.offsetWidth;
+      const top = a.bottom + 6 + h <= window.innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - 6 - h);
+      setPos({ top, left: Math.max(8, Math.min(a.left, window.innerWidth - w - 8)) });
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => { window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
+  }, [open]);
+  if (!notes) return children;
+  return (
+    <span ref={anchor} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}>
+      {children}
+      {open && createPortal(
+        <div ref={pop} role="tooltip" style={{ position: 'fixed', top: pos?.top ?? 0, left: pos?.left ?? 0, zIndex: 2147483000, visibility: pos ? 'visible' : 'hidden', width: 384, maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' }}
+          className="pointer-events-none rounded-xl border border-gray-200 dark:border-gray-700/60 bg-white dark:bg-gray-800 shadow-lg p-3 text-sm">
+          {title && <div className="font-semibold text-gray-800 dark:text-gray-100">{title}</div>}
+          <div className="whitespace-pre-wrap text-gray-600 dark:text-gray-300"><L text={notes} /></div>
+        </div>, document.body)}
+    </span>
+  );
+}
+
 function RunAnalysis({ initialRunId = 'latest' }) {
   const [runId, setRunId] = useState(initialRunId);
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(false); // KAN-46: the run section is collapsed by default
   const [actionError, setActionError] = useState('');
   const latest = useRef(0);
 
@@ -237,6 +272,10 @@ function RunAnalysis({ initialRunId = 'latest' }) {
   if (!d) return <p className="text-sm text-gray-500">Loading run…</p>;
   const { run, judgment: jg, totals: t } = d;
   const rates = t.rates;
+  const runTone = run.status === 'completed' ? 'ok' : run.status === 'partial' ? 'warn' : 'bad';
+  const runLabelText = run.status === 'completed' ? 'Complete' : run.status === 'partial' ? 'Partial' : run.status;
+  const jgTone = jg.status === 'complete' ? 'ok' : jg.status === 'none' || jg.status === 'skipped' ? 'neutral' : 'bad';
+  const jgLabelText = jg.status === 'complete' ? 'Complete' : jg.status === 'none' ? 'Not run' : jg.status;
   const needs = (i) => !i.judgment || !i.judgment.actionable || !i.judgment.grounded || i.judgment.unsupported_claims.length > 0 || i.agent_check?.supported === false;
   const shown = d.insights.filter((i) => filter === 'all' || needs(i));
   const kpi = (label, value, note) => <Stat label={label} value={value} note={note} />;
@@ -244,16 +283,34 @@ function RunAnalysis({ initialRunId = 'latest' }) {
   return (
     <>
       <div className={`${card} p-3 mb-3`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <label className="text-sm text-gray-600 dark:text-gray-300">Run{' '}
-              <select className="form-select ml-2" value={run.run_id} onChange={(e) => setRunId(e.target.value)}>
-                {d.runs.map((r) => <option key={r.run_id} value={r.run_id}>{runLabel(r)}</option>)}
-              </select>
-            </label>
-            <button className="btn-sm ml-2 border-gray-200 dark:border-gray-700/60 text-gray-800 dark:text-gray-300" onClick={() => setEditing(true)}>Rename / notes</button>
-            <button className="btn-sm ml-2 border-gray-200 dark:border-gray-700/60 text-red-600 hover:text-red-700" onClick={remove}>Delete run</button>
-            {actionError && <div className="text-xs mt-1 text-red-500" role="alert">{actionError}</div>}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <HoverNote title={run.name} notes={expanded ? '' : run.notes}>
+              <label className="text-sm text-gray-600 dark:text-gray-300">Run{' '}
+                <select className="form-select ml-2" value={run.run_id} onChange={(e) => setRunId(e.target.value)}>
+                  {d.runs.map((r) => <option key={r.run_id} value={r.run_id}>{runLabel(r)}</option>)}
+                </select>
+              </label>
+            </HoverNote>
+            <button className="btn-sm border-gray-200 dark:border-gray-700/60 text-gray-800 dark:text-gray-300" onClick={() => setEditing(true)}>Rename / notes</button>
+            <button className="btn-sm border-gray-200 dark:border-gray-700/60 text-red-600 hover:text-red-700" onClick={remove}>Delete run</button>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+            {!expanded && (
+              <>
+                <Pill tone={TRUST_TONE[jg.trust.level]}>Trust: {jg.trust.level}</Pill>
+                <Pill tone={runTone}>Run: {runLabelText}</Pill>
+                <Pill tone={jgTone}>Judgment: {jgLabelText}</Pill>
+              </>
+            )}
+          <button type="button" className="btn-sm border-gray-200 dark:border-gray-700/60 text-violet-600" aria-expanded={expanded} onClick={() => setExpanded((x) => !x)}>
+            {expanded ? 'Hide details ▴' : 'Show details ▾'}
+          </button>
+          </div>
+        </div>
+        {actionError && <div className="text-xs mt-1 text-red-500" role="alert">{actionError}</div>}
+        {expanded && (
+          <>
             {(run.name || run.notes) && (
               <div className="mt-2 text-sm text-gray-800 dark:text-gray-100">
                 {run.name && <div className="font-semibold">{run.name}</div>}
@@ -264,13 +321,13 @@ function RunAnalysis({ initialRunId = 'latest' }) {
               Started {when(run.started_at)} · finished {when(run.finished_at)} · {plural(t.requisitions, 'requisition')} · {plural(t.agents, 'agent')}
               {' '}· judged by {jg.model ?? 'no model'}{jg.prompt_version ? ` (prompt “${jg.prompt_version.name}”)` : ''} · run cost {usdText(t.cost_usd)}
             </div>
-          </div>
-          <TrustBadge trust={jg.trust} />
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
-          <span>Run:</span><Pill tone={run.status === 'completed' ? 'ok' : run.status === 'partial' ? 'warn' : 'bad'}>{run.status === 'completed' ? 'Complete' : run.status === 'partial' ? 'Partial' : run.status}</Pill>
-          <span>Judgment:</span><Pill tone={jg.status === 'complete' ? 'ok' : jg.status === 'none' || jg.status === 'skipped' ? 'neutral' : 'bad'}>{jg.status === 'complete' ? 'Complete' : jg.status === 'none' ? 'Not run' : jg.status}</Pill>
-        </div>
+            <div className="mt-3"><TrustBadge trust={jg.trust} rect /></div>
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+              <span>Run:</span><Pill tone={runTone}>{runLabelText}</Pill>
+              <span>Judgment:</span><Pill tone={jgTone}>{jgLabelText}</Pill>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-3">
