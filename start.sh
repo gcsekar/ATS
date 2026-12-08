@@ -100,6 +100,38 @@ check_llm_keys() {
   [ "$warned" -eq 0 ] || say ""
 }
 
+# The agents' Python environment (agents/.venv). Created, with everything in agents/requirements.txt installed, when it does not exist yet;
+# installed again when requirements.txt changes or an earlier install did not finish. The web app and the middleware do not need it, so a
+# problem here is reported as a warning and the start goes on.
+ensure_agents_venv() {
+  local dir="$ROOT/agents" venv="$ROOT/agents/.venv" req="$ROOT/agents/requirements.txt" log="$LOG_DIR/agents-venv.log"
+  [ -f "$req" ] || { say "warning: agents/requirements.txt not found; skipping the agents' Python environment" >&2; return 0; }
+  local stamp="$venv/.requirements.cksum" want have=""
+  want="$(cksum < "$req")"
+  [ -f "$stamp" ] && have="$(cat "$stamp")"
+  if [ -x "$venv/bin/python" ] && [ "$have" = "$want" ]; then return 0; fi
+
+  if [ ! -x "$venv/bin/python" ]; then
+    local py="" cand
+    for cand in python3 python3.13 python3.12 python3.11 python3.10; do
+      if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then py="$cand"; break; fi
+    done
+    [ -n "$py" ] || { say "warning: Python 3.10 or newer is needed for the agents (agents/.venv was not created); install it and run ./start.sh again" >&2; return 0; }
+    say "Creating the agents' Python environment (agents/.venv, using $($py -V 2>&1))..."
+    rm -rf "$venv"
+    "$py" -m venv "$venv" >"$log" 2>&1 || { say "warning: could not create agents/.venv; see $log" >&2; rm -rf "$venv"; return 0; }
+  fi
+
+  say "Installing the agents' requirements (agents/requirements.txt); this can take a minute..."
+  if "$venv/bin/python" -m pip install --disable-pip-version-check -r "$req" >>"$log" 2>&1; then
+    printf '%s\n' "$want" >"$stamp"
+    say "Agents' Python environment is ready (activate: source agents/.venv/bin/activate)."
+  else
+    rm -f "$stamp"
+    say "warning: installing the agents' requirements failed; see $log. Run ./start.sh again to retry." >&2
+  fi
+}
+
 stop_all() {
   free_port "$MIDDLEWARE_PORT" "middleware"
   free_port "$WEB_PORT" "web app"
@@ -134,6 +166,7 @@ node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(
 check_llm_keys
 
 mkdir -p "$LOG_DIR"
+ensure_agents_venv
 if [ ! -d "$ROOT/web-app/node_modules" ]; then
   say "Installing web app dependencies (first run)..."
   (cd "$ROOT/web-app" && npm install) || die "npm install failed in web-app"

@@ -3,7 +3,7 @@
 This is Capstone project for a multi agent orchestrated Applicant Tracking System to streamline the talent sourcing process
 
 ## Running locally
-One command starts both services (middleware on 3001, web app on 5173): `./start.sh`. If either port is already in use, whatever is listening on it is stopped first, then the service is started again. `./start.sh stop` stops them; `MIDDLEWARE_PORT` and `WEB_PORT` change the ports; logs are in `.logs/`. Or start them by hand:
+One command starts both services (middleware on 3001, web app on 5173): `./start.sh`. If either port is already in use, whatever is listening on it is stopped first, then the service is started again. `./start.sh stop` stops them; `MIDDLEWARE_PORT` and `WEB_PORT` change the ports; logs are in `.logs/`. On Windows use `.\start.ps1` (PowerShell; `.\start.ps1 stop` stops them, and if scripts are blocked run `powershell -ExecutionPolicy Bypass -File .\start.ps1`). Both scripts also warn about missing LLM / LangSmith keys and create `agents/.venv` with the requirements when it does not exist. Or start them by hand:
 Requisition feature (KAN-4) needs both processes:
 
 ```bash
