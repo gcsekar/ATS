@@ -14,6 +14,7 @@ from sourcing.agent import SourcingAgent
 
 from common.reasons import RejectReasons
 
+from common.similar import family_requisitions
 from .history import ACCEPTED, DECLINED, EXTENDED, analyze, similar_requisitions
 
 PROMPT = (Path(__file__).parent / "prompt.md").read_text().strip()  # the base prompt; versions are managed in Agent Configuration
@@ -54,14 +55,24 @@ class OfferInsightsAgent(BaseAgent):
                 "by_channel": {ch: {"offers": n, "accepted": won[ch]} for ch, n in sent.items()},
                 "pending_offers": pending, "declined_offers": declined, "accepted_offers": accepted}
 
+    @staticmethod
+    def similar_context(h: dict[str, Any], match: dict[str, int]) -> dict[str, Any]:
+        """The narrower similar-role group, as context only: its size and acceptance, never the benchmark to compare with."""
+        return {**match, "requisitions": h.get("requisitions"), "decided_offers": h.get("decided_offers"), "acceptance_pct_of_decided_offers": h.get("acceptance_pct_of_decided_offers")}
+
     def run(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None = None, db_path=None) -> list[Insight]:
         """One insight per active requisition, each from its own model call."""
         def build(conn, req):
             similar, match = similar_requisitions(conn, req)
+            family = family_requisitions(conn, req)
             reasons = RejectReasons.load(conn)
             body = SourcingAgent.compact(req, payload["sourcing_channels"]) | {
-                "active_offers": self.offer_summary(req, reasons), "history_benchmark": analyze(conn, similar, req),
+                "active_offers": self.offer_summary(req, reasons), "history_benchmark": analyze(conn, family, req),
+                "benchmark_scope": {"basis": f"all historical {req['role_family']} requisitions (the same baseline for every {req['role_family']} requisition)", "requisitions": len(family),
+                                    "decided_offers": None},
+                "similar_role_context": self.similar_context(analyze(conn, similar, req), match),
                 "sourcing_channels": payload["sourcing_channels"], "sla_flow": payload["sla_flow"]}
+            body["benchmark_scope"]["decided_offers"] = body["history_benchmark"].get("decided_offers")
             body["reason_code_glossary"] = reasons.glossary_for(body)  # what each code in this data means, for just the codes present
             return body, {"history": {"requisitions": len(similar), **match}, "candidates_analyzed": len(req["candidates"])}
         return self.per_requisition(payload, run_id, llm, spec, config, db_path, build)

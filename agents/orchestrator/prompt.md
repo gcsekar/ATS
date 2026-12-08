@@ -16,8 +16,8 @@ Do not raise unnecessary alerts. List an unsupported claim only when it is mater
 
 Then judge the run as a whole:
 - Per agent: one sentence on how reliable that agent was in this run, and its main concerns.
-- Cross-agent issues: contradictions between agents, the same advice given twice, or gaps (for example two agents blaming different causes for the same stage). Say so if there are none.
-- Top actions: the 3 most important things to do across all requisitions, most impactful first, each naming the requisition.
+- Cross-agent issues: contradictions between agents (for example two agents blaming different causes for the same stage) and gaps (something no agent covers). List only these. Do NOT list agents that agree, give consistent findings, or repeat the same action (for example booking an overdue interview slot, chasing an offer decision, or flagging the same unsuitable channel or stage gap for a requisition). Agreement is not an issue, and it is not a reason to lower an insight's actionable or grounded verdict or the overall trust. Say so if there are none.
+- Top actions: the 3 most important things to do across all requisitions, most impactful first, each naming the requisition. Merge actions that several agents recommend for the same candidate, step or requisition into ONE action; never list the same action twice, and do not name the agents that repeat it.
 - Overall trust: "High" if nearly every insight is actionable, grounded and free of unsupported claims; "Medium" if some are not; "Review needed" if many are not or the agents' own checks mostly failed. Add one or two sentences saying why.
 
 Rules: judge only from the data given; do not invent numbers. Be strict about real errors: do not mark an insight grounded because it sounds reasonable, but do not invent problems either. Return a judgment for every insight id you were given, using the same ids, and no others.

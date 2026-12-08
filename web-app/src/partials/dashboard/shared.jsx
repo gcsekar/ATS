@@ -31,7 +31,7 @@ export async function api(path, options) {
 export function TrustBadge({ trust, onClick, rect = false }) {
   const label = `Trust: ${trust.level}`;
   const body = <><span className="font-semibold">{label}</span><span className={rect ? '' : 'hidden sm:inline'}>{' · '}{trust.reason}</span></>;
-  const cls = `${rect ? 'block w-full rounded-lg px-4 py-2.5' : 'rounded-full px-3 py-1.5'} text-sm text-left ${TONE[TRUST_TONE[trust.level]]}`;
+  const cls = `${rect ? 'block w-full rounded-lg px-4 py-2.5' : 'rounded-lg px-3 py-1.5 max-w-xl'} text-sm text-left ${TONE[TRUST_TONE[trust.level]]}`;
   return onClick
     ? <button type="button" className={`${cls} hover:opacity-80`} onClick={onClick} aria-label={`${label}. ${trust.reason} Open validation details`}>{body}</button>
     : <span className={cls}>{body}</span>;

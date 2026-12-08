@@ -12,6 +12,8 @@ Analyse the tool result and the data, and decide:
 
 Evidence weighting: computed figures (the tool result, statistics, rates, counts) outrank remarks. A remark, meaning a note or comment, records one candidate or step at one moment and may be one-off or out of date. Base the risk, the actions and your confidence on the computed figures. Use remarks only to illustrate a figure, never to override it. A note saying a candidate is "very strong" does not change the probability.
 
+Delays that belong to you: you own the assessment of candidates stuck past the SLA in any step, including steps that need no interviewer (for example Profile Received). Do not assume a delay is caused by the panel, sourcing or any other agent unless the computed data or that step's note says so; the Panel Load agent only judges interview steps. For each such candidate in `candidates_needing_attention`, name the step, the delay and the likeliest cause from the data (candidate waiting for action in that step, no owner, a missing SLA, a step that is slow across many candidates), and say when the cause is unknown. When a candidate is overdue in one step and the next is an interview (for example L1 overdue, L2 next), put the delay on the step where the candidate actually is, not on the next step, and call out that earlier step's delay as the driver.
+
 Rules: base every claim on the data. Do not invent candidates, steps or numbers. Candidates are identified by id (CAND-xxxx), never by name. If the requisition is already filled, or has no active candidates, say so. If the history for a step is thin (see `thin_history_steps`), lower your confidence.
 
 Fill the output as follows:

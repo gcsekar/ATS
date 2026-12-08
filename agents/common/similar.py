@@ -22,3 +22,9 @@ def similar_requisitions(conn, req: dict[str, Any], limit: int = 100) -> tuple[l
         taken = {r["id"] for r in same}
         related = [r for r in rows if r["id"] not in taken and ((want & _tokens(r["title"])) or r["level"] == req["level"])][: limit - len(same)]
     return same + related, {"same_title": len(same), "related": len(related)}
+
+
+def family_requisitions(conn, req: dict[str, Any]) -> list:
+    """Every historical requisition of the role family: one common baseline for all requisitions of that family, so that rates are
+    comparable across requisitions (the similar-role group from similar_requisitions varies per requisition and is context only)."""
+    return conn.execute("SELECT * FROM requisitions WHERE is_history = 1 AND role_family = ? ORDER BY opened_at DESC, id DESC", (req["role_family"],)).fetchall()
