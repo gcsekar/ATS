@@ -568,6 +568,7 @@ test('KAN-31: dashboard view, tracked actions and review decisions', async () =>
   assert.match(v.findings[0].title, /slowing 3 candidates/);
   assert.ok(v.findings[0].owner && v.findings[0].action && v.findings[0].confidence);
   assert.equal(v.trust.level, 'Not checked'); // no agent insight yet
+  assert.equal(v.requisition_health, null);
   assert.equal(v.rejections.total, 2);
   assert.equal(v.rejections.unclassified.count, 1);
   assert.ok(v.rejections.unclassified.flagged);
@@ -595,6 +596,21 @@ test('KAN-31: dashboard view, tracked actions and review decisions', async () =>
   assert.equal((await call('/api/dashboard/review', 'POST', { req_id: r.req_id, item_key: item.key, decision: 'dismiss' })).status, 200);
   const v3 = await (await call(`/api/dashboard?req_id=${r.req_id}`)).json();
   assert.equal(v3.validation.flagged.find((q) => q.key === item.key).decision, 'dismiss');
+
+  // KAN-47: the Pipeline Health agent's insight is the requisition's health, shown above the tabs, and is not one of the agent recommendations
+  db.prepare("INSERT INTO agent_runs (run_id, started_at, finished_at, status, tiers, requisition_count) VALUES ('health-run', '2026-12-05T01:00:00Z', '2026-12-05T01:01:00Z', 'completed', '{}', 1)").run();
+  const hi = db.prepare("INSERT INTO agent_insights (run_id, agent, recommendation, evidence, confidence, cost_of_insight, alternative, extensions) VALUES ('health-run', ?, ?, '[]', 0.8, '{}', '{}', ?)");
+  hi.run('pipeline_health', '62% risk of missing target close.\n• Add an interviewer\n• Chase offers\n• Source more', JSON.stringify({ req_id: r.req_id, actions: ['Add an interviewer', 'Chase offers', 'Source more'],
+    probability_of_missing_pct: 62, risk_level: 'high', risk: { days_remaining: 12, target_close_date: '2026-12-31', overdue: false, still_needed: 1, steps_ahead_of_the_leading_candidates: [{ candidate_id: 'CAND-0004' }] },
+    validation: { supported: true, issues: [], model: 'm' } }));
+  hi.run('sourcing', 'Fix the JD.', JSON.stringify({ req_id: r.req_id }));
+  const v4 = await (await call(`/api/dashboard?req_id=${r.req_id}`)).json();
+  assert.deepEqual([v4.requisition_health.probability_of_missing_pct, v4.requisition_health.risk_level, v4.requisition_health.days_remaining, v4.requisition_health.actions.length], [62, 'high', 12, 3]);
+  assert.equal(v4.requisition_health.trust.level, 'High');
+  assert.equal(v4.requisition_health.leading_candidates[0].candidate_id, 'CAND-0004');
+  assert.deepEqual(v4.agent_insights.map((i) => i.agent), ['sourcing']);
+  db.prepare("DELETE FROM agent_insights WHERE run_id = 'health-run'").run();
+  db.prepare("DELETE FROM agent_runs WHERE run_id = 'health-run'").run();
 
   assert.equal((await call('/api/dashboard?req_id=REQ-9999')).status, 404);
 });
@@ -626,7 +642,7 @@ test('agent settings: trace mode defaults to full, can be set to compact, reject
 
 test('KAN-34: every built agent has a versioned prompt; the base follows prompt.md even if it was created empty', async () => {
   const { db } = await import('./db.js');
-  for (const agent of ['rejection_pattern', 'offer_insights']) {
+  for (const agent of ['rejection_pattern', 'offer_insights', 'pipeline_health']) {
     const list = await (await call(`/api/agent-config/${agent}/prompts`)).json();
     assert.equal(list.length, 1);
     assert.ok(list[0].is_base && list[0].is_default && list[0].prompt.length > 500, agent);

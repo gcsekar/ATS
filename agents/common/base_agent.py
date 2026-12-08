@@ -59,6 +59,7 @@ class BaseAgent:
     default_tier: str = "small"
     output_schema: type = ModelOutput  # what the model is made to return (enforced by structured output); an agent may extend it, see unpack()
     implemented: bool = False      # the orchestrator skips agents that are not implemented yet
+    uses_other_insights: bool = False  # True: runs after the other agents and is given their insights as payload["other_insights"]
 
     def __init__(self):
         self._seen: dict[tuple[str, str | None], str] = {}  # (run_id, req_id) -> what the model was shown, until the validator has used it

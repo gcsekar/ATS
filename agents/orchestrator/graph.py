@@ -10,6 +10,7 @@ from typing import Annotated, Any, Callable, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from common import db, tracing
+from common.env_check import env_warnings
 from common.base_agent import BaseAgent, PartialFailure
 from common.schema import Insight, validate_insight
 from common.tiers import ModelSpec, make_model, spec_for_tier, tier_for
@@ -31,6 +32,19 @@ class State(TypedDict, total=False):
 
 def new_run_id(now: datetime | None = None) -> str:
     return f"{(now or datetime.now(timezone.utc)):%Y-%m-%dT%H:%MZ}-{uuid.uuid4().hex[:4]}"
+
+
+OTHER_CHARS = 700  # what an agent that reads the others' insights is given of each one's recommendation
+
+
+def others_for(insights: list[dict]) -> list[dict[str, Any]]:
+    """The insights of the agents that ran first, trimmed for an agent that weighs what they found (KAN-47)."""
+    out = []
+    for i in insights:
+        ext = i.get("extensions", {})
+        out.append({"agent": i["agent"], "req_id": ext.get("req_id"), "recommendation": i["recommendation"][:OTHER_CHARS], "confidence": i["confidence"],
+                    "bottlenecks": ext.get("bottlenecks", [])})
+    return out
 
 
 def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec | None]], model_factory: Callable[[ModelSpec], Any], db_path=None):
@@ -76,7 +90,10 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
 
             try:
                 try:
-                    insights = agent.run(state["payload"], state["run_id"], model_factory(m["execution"]), m["execution"], config, db_path=db_path)
+                    payload = state["payload"]
+                    if agent.uses_other_insights:  # runs after the others, and is shown what they found in this run
+                        payload = {**payload, "other_insights": others_for(state.get("insights", []))}
+                    insights = agent.run(payload, state["run_id"], model_factory(m["execution"]), m["execution"], config, db_path=db_path)
                 except PartialFailure as p:  # some insights were produced; keep them and report the rest
                     insights, errors = p.insights, [{"agent": agent.name, "error": err} for err in p.errors]
                 return {"insights": finish(insights), "errors": errors}
@@ -139,9 +156,16 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
     g.add_node("finalize", finalize)
     g.add_node("judge", judge)
     g.add_edge(START, "ingest")
+    first = [a for a in agents if not a.uses_other_insights]
+    later = [a for a in agents if a.uses_other_insights]  # these wait for every agent in ``first`` to finish
     for a in agents:
         g.add_node(f"agent_{a.name}", agent_node(a))
+    for a in first:
         g.add_edge("ingest", f"agent_{a.name}")
+        if not later:
+            g.add_edge(f"agent_{a.name}", "finalize")
+    for a in later:
+        g.add_edge([f"agent_{x.name}" for x in first] if first else "ingest", f"agent_{a.name}")
         g.add_edge(f"agent_{a.name}", "finalize")
     if not agents:
         g.add_edge("ingest", "finalize")
@@ -191,6 +215,9 @@ def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_p
     try:
         specs, chosen = choose_models(agents, tiers, conn)
         judge_model = judge_spec(conn)
+        warnings = env_warnings({**{a.name: (specs[a.name]["execution"], specs[a.name]["validation"]) for a in agents}, "orchestrator": (judge_model,)}) if agents else []
+        for w in warnings:
+            log.warning("%s", w)  # before any model is called, so a missing key is not found out halfway through the run
         chosen["orchestrator"] = {"execution": None, "validation": judge_model.model_id, "source": "config" if db.load_agent_models(conn).get("orchestrator", {}).get("validation") else "tier"}
         trace_mode = trace_mode or db.load_trace_mode(conn)  # Settings > Agents > Configuration; --trace overrides it for one run
         db.start_run(conn, run_id, datetime.now(timezone.utc).isoformat(), chosen)
@@ -218,4 +245,4 @@ def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_p
         row = conn.execute("SELECT status FROM run_analysis WHERE run_id = ?", (run_id,)).fetchone()
     finally:
         conn.close()
-    return {"run_id": run_id, "status": status, "run_analysis": row["status"] if row else None, "requisitions": req_count, "insights_stored": stored, "models": chosen, "tracing": {"enabled": traced, "mode": trace_mode if traced else None}, "skipped_not_implemented": skipped, "errors": errors}
+    return {"run_id": run_id, "status": status, "run_analysis": row["status"] if row else None, "requisitions": req_count, "insights_stored": stored, "models": chosen, "tracing": {"enabled": traced, "mode": trace_mode if traced else None}, "skipped_not_implemented": skipped, "warnings": warnings, "errors": errors}

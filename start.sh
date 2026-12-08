@@ -51,6 +51,55 @@ wait_for_port() {
   done
 }
 
+# Value of KEY for a service: what is exported in the shell wins (the services do not override it), else the last KEY=value line of its .env file.
+env_value() {
+  local key="$1" file="$2" val=""
+  val="${!key:-}"
+  if [ -z "$val" ] && [ -f "$file" ]; then
+    val="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$file" | tail -n 1 | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/^[\"']//; s/[\"']\$//")"
+  fi
+  printf '%s' "$val"
+}
+
+# Warns (never stops the start) when an .env file is missing, or has no key for the LLMs that service calls or for LangSmith tracing.
+check_llm_keys() {
+  local warned=0 warn
+  warn() { printf 'warning: %s\n' "$*" >&2; warned=1; }
+
+  # middleware: job-description, skill-set and AI-sourcing generation use OpenAI
+  local mw="$ROOT/middleware/.env"
+  if [ ! -f "$mw" ]; then
+    [ -n "${OPENAI_API_KEY:-}" ] || warn "middleware/.env not found (copy middleware/.env.example) and OPENAI_API_KEY is not exported; AI job-description, skill-set and candidate generation will fail"
+  elif [ -z "$(env_value OPENAI_API_KEY "$mw")" ]; then
+    warn "OPENAI_API_KEY is not set in middleware/.env; AI job-description, skill-set and candidate generation will fail"
+  fi
+
+  # agents: the provider chosen by AGENTS_PROVIDER (default anthropic) needs its own key
+  local ag="$ROOT/agents/.env" provider keyname
+  provider="$(env_value AGENTS_PROVIDER "$ag" | tr '[:upper:]' '[:lower:]')"; provider="${provider:-anthropic}"
+  case "$provider" in
+    anthropic) keyname=ANTHROPIC_API_KEY ;;
+    openai)    keyname=OPENAI_API_KEY ;;
+    *)         keyname=""; warn "AGENTS_PROVIDER is '$provider' in agents/.env; expected anthropic or openai" ;;
+  esac
+  if [ -n "$keyname" ] && [ -z "$(env_value "$keyname" "$ag")" ]; then
+    if [ -f "$ag" ]; then warn "$keyname is not set in agents/.env (AGENTS_PROVIDER=$provider); running the agents (python -m orchestrator) will fail"
+    else warn "agents/.env not found (copy agents/.env.example) and $keyname is not exported; running the agents (python -m orchestrator) will fail"; fi
+  fi
+
+  # LangSmith: only needed when tracing is switched on in agents/.env (or exported)
+  local tracing
+  tracing="$(env_value LANGSMITH_TRACING "$ag" | tr '[:upper:]' '[:lower:]')"
+  [ -n "$tracing" ] || tracing="$(env_value LANGCHAIN_TRACING_V2 "$ag" | tr '[:upper:]' '[:lower:]')"
+  case "$tracing" in
+    true|1|yes|on)
+      if [ -z "$(env_value LANGSMITH_API_KEY "$ag")" ] && [ -z "$(env_value LANGCHAIN_API_KEY "$ag")" ]; then
+        warn "LANGSMITH_TRACING is on but LANGSMITH_API_KEY is not set in agents/.env; agent runs will not be traced (set the key, or set LANGSMITH_TRACING=false)"
+      fi ;;
+  esac
+  [ "$warned" -eq 0 ] || say ""
+}
+
 stop_all() {
   free_port "$MIDDLEWARE_PORT" "middleware"
   free_port "$WEB_PORT" "web app"
@@ -81,6 +130,8 @@ command -v node >/dev/null || die "node is not installed (the middleware needs N
 command -v npm  >/dev/null || die "npm is not installed"
 node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=13)?0:1)' \
   || die "Node >= 22.13 is required (found $(node -v)); the middleware uses the built-in node:sqlite"
+
+check_llm_keys
 
 mkdir -p "$LOG_DIR"
 if [ ! -d "$ROOT/web-app/node_modules" ]; then

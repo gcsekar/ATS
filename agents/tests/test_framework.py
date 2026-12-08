@@ -72,7 +72,7 @@ def test_tier_precedence(monkeypatch):
 def test_registry_finds_the_five_agents():
     agents = discover()
     assert set(agents) == {"sourcing", "rejection_pattern", "panel_load", "offer_insights", "pipeline_health"}
-    assert sorted(n for n, a in agents.items() if a.implemented) == ["offer_insights", "panel_load", "rejection_pattern", "sourcing"]
+    assert sorted(n for n, a in agents.items() if a.implemented) == ["offer_insights", "panel_load", "pipeline_health", "rejection_pattern", "sourcing"]
 
 
 class DemoAgent(BaseAgent):
@@ -164,7 +164,12 @@ def test_tier_default_tagged_in_llm_pricing_is_used_when_not_configured(db_file)
 
 
 def test_run_with_no_implemented_agents_still_completes(db_file):
-    placeholders = {n: a for n, a in discover().items() if not a.implemented}
+    class Placeholder(BaseAgent):
+        name = "placeholder"
+        description = "not built yet"
+        implemented = False
+
+    placeholders = {"placeholder": Placeholder()}
     result = graph.run(db_path=db_file, model_factory=lambda s: FakeLLM(), registry=placeholders)
     assert result["status"] == "completed" and result["insights_stored"] == 0 and len(result["skipped_not_implemented"]) == 1
 
@@ -246,3 +251,41 @@ def test_default_prompt_version_from_the_database_is_used_and_recorded(db_file):
     assert llm.calls[0][0].content.startswith("Be terse.")
     ext = json.loads(sqlite3.connect(db_file).execute("SELECT extensions FROM agent_insights").fetchone()[0])
     assert ext["prompt_version"]["name"] == "Terse"
+
+
+# ---- warnings about missing API keys ----
+
+def test_missing_llm_keys_are_reported_for_the_providers_in_use(monkeypatch):
+    from common.env_check import llm_key_warnings, tracing_warnings
+    from common.tiers import ModelSpec
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    a, o = ModelSpec(provider="anthropic", model_id="a"), ModelSpec(provider="openai", model_id="o")
+    models = {"sourcing": (a, o), "panel_load": (a, None), "orchestrator": (o,)}
+    w = llm_key_warnings(models)
+    assert len(w) == 2 and "ANTHROPIC_API_KEY" in w[0] and "panel_load, sourcing" in w[0] and "OPENAI_API_KEY" in w[1] and "orchestrator, sourcing" in w[1]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    assert [x.split()[0] for x in llm_key_warnings(models)] == ["OPENAI_API_KEY"]
+    monkeypatch.setenv("OPENAI_API_KEY", "   ")  # blank counts as missing
+    assert len(llm_key_warnings(models)) == 1
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    assert llm_key_warnings(models) == []
+    assert "no known API key" in llm_key_warnings({"x": (ModelSpec(provider="mystery", model_id="m"),)})[0]
+    # LangSmith: only when tracing is on
+    assert tracing_warnings() == []
+    monkeypatch.setenv("LANGSMITH_TRACING", "TRUE")
+    assert "LANGSMITH_API_KEY" in tracing_warnings()[0]
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls")
+    assert tracing_warnings() == []
+
+
+def test_a_run_warns_before_calling_any_model_when_a_key_is_missing(db_file, monkeypatch, caplog):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    calls = []
+    with caplog.at_level("WARNING"):
+        result = graph.run(db_path=db_file, model_factory=lambda s: calls.append(1) or FakeLLM(), registry={"demo": DemoAgent()})
+    assert result["status"] == "completed"  # a warning never stops the run
+    assert any("API_KEY is not set" in w and "demo" in w for w in result["warnings"])
+    assert any("API_KEY is not set" in r.message for r in caplog.records)

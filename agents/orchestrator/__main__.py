@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ def main(argv=None) -> int:
     p.add_argument("--print-payload", action="store_true", help="print the master payload as JSON and exit (no model calls)")
     p.add_argument("--list", action="store_true", help="list the agents and their status")
     a = p.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")  # warnings such as a missing API key reach the terminal
 
     if a.list:
         for ag in discover().values():

@@ -84,6 +84,51 @@ function SummaryPanels({ data, onValidation, collapsed, onToggle }) {
   );
 }
 
+// KAN-47: the Pipeline Health agent's recommendation for this requisition, right above the tabs.
+const RISK_TONE = { low: 'ok', medium: 'warn', high: 'bad' };
+
+function RequisitionHealth({ data }) {
+  const h = data.requisition_health;
+  const timing = !h ? '' : h.still_needed === 0 ? 'All roles are filled.' : h.overdue ? `Target close date (${h.target_close_date}) passed ${Math.abs(h.days_remaining)} days ago.`
+    : h.days_remaining === null ? '' : `${days(h.days_remaining)} left until the target close date (${h.target_close_date}).`;
+  return (
+    <div className={`${card} p-4 mb-3`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div className={h2 + ' mb-0'}>Requisition health</div>
+        {h && (
+          <span className="flex flex-wrap items-center gap-2">
+            {h.risk_level && <Pill tone={RISK_TONE[h.risk_level]}>{h.risk_level === 'low' ? 'Low' : h.risk_level === 'medium' ? 'Medium' : 'High'} risk</Pill>}
+            <Pill tone="neutral">Confidence: {h.confidence}</Pill><Pill tone={TRUST_TONE[h.trust.level]}>Trust: {h.trust.level}</Pill>
+          </span>
+        )}
+      </div>
+      {!h ? <p className="text-sm text-gray-600 dark:text-gray-300">The Pipeline Health agent has not analysed this requisition yet. Run the agents (python -m orchestrator) and its recommendation will appear here.</p> : (
+        <>
+          <p className="text-sm text-gray-800 dark:text-gray-100 whitespace-pre-wrap"><L text={h.recommendation} /></p>
+          {timing && <p className={`${sub} mt-2`}>{timing}</p>}
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer text-violet-600">View how this was worked out</summary>
+            <div className="mt-2 space-y-2 text-gray-700 dark:text-gray-300">
+              {h.distribution && <p><strong>Where candidates are:</strong> <L text={h.distribution} /></p>}
+              {h.sla_adherence && <p><strong>SLA adherence:</strong> <L text={h.sla_adherence} /></p>}
+              {h.risk_drivers.length > 0 && <div><strong>What drives the risk</strong><ul className="list-disc pl-5">{h.risk_drivers.map((x, k) => <li key={k}><L text={x} /></li>)}</ul></div>}
+              {h.candidates_by_stage && <p><strong>Active candidates by step:</strong> {Object.entries(h.candidates_by_stage).map(([k, v]) => `${k} ${v}`).join(' · ') || 'none'}</p>}
+              {h.expected_hires_before_target !== null && <p><strong>Expected hires before the target date:</strong> {h.expected_hires_before_target}{h.median_days_to_fill !== null ? ` · typical time to fill ${days(h.median_days_to_fill)}` : ''}</p>}
+              {h.leading_candidates.length > 0 && (
+                <div><strong>Candidates most likely to be hired in time</strong>
+                  <ul className="list-disc pl-5">{h.leading_candidates.map((c) => <li key={c.candidate_id}><CandidateLink id={c.candidate_id} /> in {c.current_stage} ({days(c.days_in_step)}): {c.chance_hired_before_target_pct}% chance of being hired before the target date</li>)}</ul></div>
+              )}
+              {h.based_on && <p className={sub}>Simulated {h.based_on.simulated_trials} times from {h.based_on.past_candidates} candidates in {plural(h.based_on.similar_requisitions, 'similar past requisition')}.{h.thin_history_steps.length ? ` Little history for: ${h.thin_history_steps.join(', ')}.` : ''}</p>}
+              <ul className="list-disc pl-5">{h.evidence.map((e, k) => <li key={k}>{e.type === 'stat' ? `${e.ref}: ${e.value}` : e.type === 'candidates' ? `${e.ref}: ${(e.candidate_ids ?? []).length} candidates` : <><L text={e.ref} />: <L text={e.text ?? ''} /></>}</li>)}</ul>
+              {h.alternative && <p><strong>Cheaper alternative:</strong> <L text={h.alternative.description} /> <em><L text={h.alternative.tradeoff} /></em></p>}
+            </div>
+          </details>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Overview({ data, go }) {
   const { findings, agent_insights: ai } = data;
   const top = findings[0];
@@ -385,6 +430,7 @@ function Dashboard() {
             {data && !switching && (
               <React.Fragment key={data.requisition.req_id}>
                 <SummaryPanels data={data} onValidation={() => pick('validation')} collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
+                <RequisitionHealth data={data} />
                 <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-700/60 mb-3">
                   {TABS.map(([k, label]) => (
                     <button key={k} role="tab" aria-selected={tab === k} onClick={() => pick(k)}

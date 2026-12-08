@@ -159,6 +159,21 @@ function trustOf(insight, run) {
   return { level: 'High', reason: 'Every claim was checked against the source data and none was flagged.' };
 }
 
+// ---------- requisition health (KAN-47): the Pipeline Health agent's recommendation, shown above the tabs ----------
+
+function requisitionHealth(i) {
+  if (!i) return null;
+  const x = i.extensions, risk = x.risk ?? null;
+  return {
+    recommendation: i.recommendation, actions: x.actions ?? [], probability_of_missing_pct: x.probability_of_missing_pct ?? null, risk_level: x.risk_level ?? null,
+    days_remaining: risk?.days_remaining ?? null, target_close_date: risk?.target_close_date ?? null, overdue: risk?.overdue ?? false, still_needed: risk?.still_needed ?? null,
+    confidence: level(i.confidence), trust: trustOf(i, { status: i.run_status }), run_id: i.run_id, alternative: i.alternative, evidence: i.evidence,
+    distribution: x.distribution ?? null, sla_adherence: x.sla_adherence ?? null, risk_drivers: x.risk_drivers ?? [],
+    candidates_by_stage: risk?.candidates_by_stage ?? null, expected_hires_before_target: risk?.expected_hires_before_target ?? null, median_days_to_fill: risk?.median_days_to_fill ?? null,
+    leading_candidates: risk?.steps_ahead_of_the_leading_candidates ?? [], based_on: risk?.based_on ?? null, thin_history_steps: risk?.thin_history_steps ?? [],
+  };
+}
+
 // ---------- findings (bottlenecks) ----------
 
 const CAUSES = {
@@ -303,7 +318,8 @@ export function view(reqLabelIn, { windowDays = 30, now = Date.now() } = {}) {
     trust, totals: { ...pipe.totals, stages_past_target: stages.filter((s) => s.status === 'Past target').length, open_actions: actions.filter((a) => a.status !== 'Done').length, rejections_in_window: rej.total },
     pipeline: stages,
     findings: fs,
-    agent_insights: insights.map((i) => ({ agent: i.agent, recommendation: i.recommendation, confidence: level(i.confidence), alternative: i.alternative, evidence: i.evidence, run_id: i.run_id,
+    requisition_health: requisitionHealth(insights.find((i) => i.agent === 'pipeline_health')),
+    agent_insights: insights.filter((i) => i.agent !== 'pipeline_health').map((i) => ({ agent: i.agent, recommendation: i.recommendation, confidence: level(i.confidence), alternative: i.alternative, evidence: i.evidence, run_id: i.run_id,
       prompt_version: i.extensions.prompt_version ?? null, history: i.extensions.history ?? null, candidates_analyzed: i.extensions.candidates_analyzed ?? null, trust: trustOf(i, { status: i.run_status }) })),
     rejections: rej,
     cross_findings: crossFindings(id, stages),
