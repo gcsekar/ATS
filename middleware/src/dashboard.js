@@ -167,6 +167,7 @@ const CAUSES = {
   rejection_reason: { label: 'A common reason for rejection', owner: 'Recruiter', action: 'Address the cause before the next candidates reach this stage.' },
   offer_decline_reason: { label: 'Candidates decline offers for a fixable reason', owner: 'Hiring manager', action: 'Address the top decline reason before the next offers go out, for example compensation bands or the joining-date conversation.' },
   offer_timing: { label: 'Offers are taking too long', owner: 'Hiring manager', action: 'Shorten offer approvals and follow up with candidates within a day of the offer.' },
+  panel_availability: { label: 'Interviewers are not available in time', owner: 'Engineering lead', action: 'Add an interviewer or free up interview slots before the SLA deadline, and book the next interview now.' },
   job_description: { label: 'Job description is unclear', owner: 'Hiring manager', action: 'Rewrite the job description with the must-have skills and level, then screen against it.' },
   candidate_profile: { label: 'Weak-fit profiles are advancing', owner: 'Recruiter', action: 'Tighten screening criteria before candidates reach interviews.' },
   sourcing_channel: { label: 'Candidates come from poorly matched channels', owner: 'Sourcing lead', action: 'Shift sourcing to channels that fit this role family and level.' },

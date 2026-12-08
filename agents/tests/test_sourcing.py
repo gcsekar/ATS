@@ -132,7 +132,7 @@ def test_sourcing_agent_uses_reject_reason_codes_and_a_glossary_of_the_codes_pre
     c.close()
     llm = FakeLLM()
     graph.run(db_path=db_file, only=["sourcing"], model_factory=lambda spec: llm, registry=discover())
-    sent = json.loads(llm.calls[0][1].content.split("\n", 1)[1])
+    sent = json.loads(llm.calls[0][1].content.split("\n", 1)[1].split("\n\n")[0])
     assert sent["history_benchmark"]["top_rejection_reasons"] == [{"code": "TECH-JD", "count": 3}]
     assert sent["reason_code_glossary"] == {"TECH-JD": {"description": "Vague or unrealistic job description led to a mismatched profile", "group": "Job description"}}
 
@@ -185,11 +185,11 @@ def test_the_sourcing_prompt_keeps_to_channels_and_speed_and_leaves_rejections_t
     assert '"job_description"' not in PROMPT and '"candidate_profile"' not in PROMPT  # not its bottleneck causes
 
 
-def test_interviewer_availability_reaches_the_payload_and_the_sourcing_agent(db_file):
-    """KAN-38: interviewers (ids and types, no names) with their unavailable windows and the US holidays go into the master payload; the Sourcing
-    agent is told how many interviewers of the requisition's type can interview on each coming working day."""
+def test_interviewer_availability_reaches_the_payload_but_not_the_sourcing_agent(db_file):
+    """KAN-38: interviewers (ids and types, no names) with their unavailable windows and the US holidays go into the master payload. The Panel Load
+    agent (KAN-42) owns interviewer availability, so the Sourcing agent is not given it."""
     from orchestrator.payload import build_master_payload
-    from sourcing.availability import summarize
+    from panel_load.capacity import summarize
 
     c = sqlite3.connect(db_file)
     c.execute("INSERT INTO interviewers (id, name, interview_type) VALUES (1, 'Dana Whitfield', 'Engineering'), (2, 'Lee Park', 'Engineering'), (3, 'Sam Ortiz', 'Non-Engineering')")
@@ -208,14 +208,11 @@ def test_interviewer_availability_reaches_the_payload_and_the_sourcing_agent(db_
     s = summarize(iv, "Engineering", now)
     by = {d["date"]: d["available"] for d in s["available_per_working_day"]}
     assert s["interviewers_of_this_type"] == 2
-    assert (by["2026-12-22"], by["2026-12-23"], by["2026-12-24"]) == (1, 1, 2)  # Dana is out; Lee's morning-only window does not cover the business day
+    assert (by["2026-12-22"], by["2026-12-23"], by["2026-12-24"]) == (1, 1, 2)  # Dana is out; Lee's morning-only window does not cover the working day
     assert "2026-12-25" not in by and "2026-12-26" not in by and "2026-12-27" not in by  # the holiday and the weekend are not working days
     assert len(by) == 10 and s["fewest_available"] == 1 and s["working_days_with_nobody"] == 0
     assert s["holidays_in_the_period"] == ["2026-12-25"] and len(s["unavailable_windows_coming_up"]) == 2
 
-    add_history(sqlite3.connect(db_file), 0)
     llm = FakeLLM()
     graph.run(db_path=db_file, only=["sourcing"], model_factory=lambda spec: llm, registry=discover())
-    sent = json.loads(llm.calls[0][1].content.split("\n", 1)[1])
-    assert sent["interviewer_availability"]["interview_type"] == "Engineering" and sent["interviewer_availability"]["interviewers_of_this_type"] == 2
-    assert "Dana" not in llm.calls[0][1].content
+    assert "interviewer" not in llm.calls[0][1].content.lower().replace("interviewers_of", "")  # the Sourcing agent is given no interviewer data

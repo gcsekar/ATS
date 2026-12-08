@@ -72,7 +72,7 @@ def test_tier_precedence(monkeypatch):
 def test_registry_finds_the_five_agents():
     agents = discover()
     assert set(agents) == {"sourcing", "rejection_pattern", "panel_load", "offer_insights", "pipeline_health"}
-    assert sorted(n for n, a in agents.items() if a.implemented) == ["offer_insights", "rejection_pattern", "sourcing"]
+    assert sorted(n for n, a in agents.items() if a.implemented) == ["offer_insights", "panel_load", "rejection_pattern", "sourcing"]
 
 
 class DemoAgent(BaseAgent):
@@ -166,7 +166,7 @@ def test_tier_default_tagged_in_llm_pricing_is_used_when_not_configured(db_file)
 def test_run_with_no_implemented_agents_still_completes(db_file):
     placeholders = {n: a for n, a in discover().items() if not a.implemented}
     result = graph.run(db_path=db_file, model_factory=lambda s: FakeLLM(), registry=placeholders)
-    assert result["status"] == "completed" and result["insights_stored"] == 0 and len(result["skipped_not_implemented"]) == 2
+    assert result["status"] == "completed" and result["insights_stored"] == 0 and len(result["skipped_not_implemented"]) == 1
 
 
 def test_unknown_agent_is_rejected(db_file):

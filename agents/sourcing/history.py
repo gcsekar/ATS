@@ -109,7 +109,7 @@ def analyze(conn, reqs: list, requisition: dict[str, Any]) -> dict[str, Any]:
         "avg_candidates_per_requisition": round(len(cands) / len(reqs), 1), "accepted_pct_of_candidates": rate(len(accepted), len(cands)),
         "rejected_pct_of_candidates": rate(len(rejected), len(cands)),
         "by_stage_worst_first": stages, "by_requisition_jd_quality": jd_table, "by_candidate_profile_quality": table(prof, "profile_quality"),
-        "by_channel_fit": table(fit, "channel_fit"), "top_channels": table(chan, "channel")[:8],
+        "by_channel_fit": table(fit, "channel_fit"),
         "top_sla_delay_reasons": [{"reason": k, "count": v} for k, v in delay_reasons.most_common(6)],
         "top_rejection_reasons": [{"code": k, "count": v} for k, v in reasons.most_common(8)],
         "sample_rejection_notes": samples,

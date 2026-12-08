@@ -32,8 +32,18 @@ class PartialFailure(Exception):
 
 class Verdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    supported: bool = Field(description="True if the recommendation follows from the data and the evidence is accurate.")
-    issues: list[str] = Field(description="Specific problems found; an empty list if none.")
+    supported: bool = Field(description="True if the recommendation follows from the computed data and its evidence is accurate. False only for a material problem.")
+    issues: list[str] = Field(description="Material problems only, most important first, at most 5; an empty list if there are none.")
+
+
+VALIDATION_PROMPT = """You check an analyst's recommendation against the data the analyst was given. Say whether it is supported and list the problems that matter.
+
+Weigh the evidence in this order. Computed figures (statistics, rates, shares, counts, benchmark comparisons and the results of tools) are the most reliable evidence: they describe the pattern across many cases, and the analyst was told to prefer them. Remarks (notes and comments about one candidate or step) show what happened at one moment and are less representative. So:
+- Check the recommendation's numbers, names and claims against the computed data. A claim that matches the computed data is supported even if a remark about one candidate points the other way. A claim that rests only on a remark, against what the computed data shows, is not supported.
+- Figures that came from the statistics or from tool results are computed: accept them as given. Do not report a figure as unverifiable just because you cannot recompute it from the candidate details.
+- Do not report a point only because a remark disagrees with a computed figure.
+
+Do not raise unnecessary alerts. Report only material problems: a statement contradicted by the computed data, a number, candidate, channel or interviewer that is not in the data, or evidence that does not say what is claimed. Wording and style, rounding, a different but reasonable emphasis, an alternative you would have preferred, and a confidence you would have set a little differently are not problems. A small sample is a reason to word a claim carefully, not a problem by itself unless the analyst presents it as certain. If there are no material problems, say supported and return an empty list. At most 5 problems, most important first, each one specific."""
 
 
 def _usage(raw) -> tuple[int, int, int]:
@@ -49,6 +59,9 @@ class BaseAgent:
     default_tier: str = "small"
     output_schema: type = ModelOutput  # what the model is made to return (enforced by structured output); an agent may extend it, see unpack()
     implemented: bool = False      # the orchestrator skips agents that are not implemented yet
+
+    def __init__(self):
+        self._seen: dict[tuple[str, str | None], str] = {}  # (run_id, req_id) -> what the model was shown, until the validator has used it
 
     def prepare_input(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Override to send an agent only the part of the master payload it needs."""
@@ -68,21 +81,56 @@ class BaseAgent:
         produce several insights or need more data (``db_path`` is the SQLite database the orchestrator read)."""
         return [self.insight_from(self.build_messages(payload), run_id, llm, spec, config)]
 
-    def per_requisition(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None, db_path, build) -> list[Insight]:
+    def run_tools(self, llm, config: dict | None, human_text: str, tools: list, max_rounds: int = 4, max_calls: int = 24) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Lets the model call ``tools`` (LangChain tools) until it stops asking or the limits are reached. Returns what was called ({"tool", "args",
+        "result"}) and the usage of the model calls, to be added to the insight's cost. A tool that fails reports the error to the model instead of raising."""
+        from langchain_core.messages import ToolMessage
+        usage = {"input": 0, "output": 0, "cached": 0, "latency_ms": 0}
+        started = time.perf_counter()
+        by_name = {t.name: t for t in tools}
+        bound = llm.bind_tools(tools)
+        messages = [SystemMessage(content=self.system_prompt), HumanMessage(content=human_text)]
+        results: list[dict[str, Any]] = []
+        for _ in range(max_rounds):
+            ai = bound.invoke(messages, config=config)
+            i, o, cached = _usage(ai)
+            usage["input"] += i; usage["output"] += o; usage["cached"] += cached
+            wanted = getattr(ai, "tool_calls", None) or []
+            if not wanted:
+                break
+            messages.append(ai)
+            for call in wanted:
+                if len(results) >= max_calls:
+                    messages.append(ToolMessage(content='{"error":"too many tool calls"}', tool_call_id=call["id"]))
+                    continue
+                tool = by_name.get(call["name"])
+                try:
+                    content = tool.invoke(call["args"]) if tool else json.dumps({"error": f"unknown tool {call['name']}"})
+                except Exception as e:
+                    content = json.dumps({"error": f"{type(e).__name__}: {e}"})
+                results.append({"tool": call["name"], "args": call["args"], "result": content})
+                messages.append(ToolMessage(content=content, tool_call_id=call["id"]))
+        usage["latency_ms"] = int((time.perf_counter() - started) * 1000)
+        return results, usage
+
+    def per_requisition(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None, db_path, build, gather=None) -> list[Insight]:
         """One insight per active requisition, each from its own model call. ``build(conn, req)`` returns the data
         sent to the model and the extensions to store. One requisition failing does not stop the others."""
         from . import db  # local import: db does not depend on agents
         if db_path is None:
             raise ValueError(f"the {self.name} agent needs db_path to read historical requisitions")
+        self._seen = {k: v for k, v in self._seen.items() if k[0] == run_id}  # nothing is kept from earlier runs
         insights, errors = [], []
         conn = db.connect_ro(db_path)
         try:
             for req in payload["requisitions"]:
                 try:
                     body, extensions = build(conn, req)
-                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply in the required output format."),
-                                HumanMessage(content=f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}")]
-                    insights.append(self.insight_from(messages, run_id, llm, spec, config, extensions={"req_id": req["req_id"], **extensions}))
+                    extra, usage = gather(conn, req, body) if gather else (None, None)
+                    text = f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}" + (f"\n\n{extra}" if extra else "")
+                    self._seen[(run_id, req["req_id"])] = text  # kept for the validator, which is shown the same data
+                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply in the required output format."), HumanMessage(content=text)]
+                    insights.append(self.insight_from(messages, run_id, llm, spec, config, extensions={"req_id": req["req_id"], **extensions}, prior_usage=usage))
                 except Exception as e:
                     log.warning("%s: %s failed: %s", self.name, req["req_id"], e)
                     errors.append(f"{req['req_id']}: {type(e).__name__}: {e}")
@@ -104,8 +152,9 @@ class BaseAgent:
         return [e.to_evidence() for e in out.evidence], {}
 
     def insight_from(self, messages: list, run_id: str, llm, spec: ModelSpec, config: dict | None = None,
-                     extensions: dict[str, Any] | None = None) -> Insight:
-        """Calls the model once and wraps its answer in the shared contract (agent, run_id, cost_of_insight)."""
+                     extensions: dict[str, Any] | None = None, prior_usage: dict[str, int] | None = None) -> Insight:
+        """Calls the model once and wraps its answer in the shared contract (agent, run_id, cost_of_insight). ``prior_usage`` ({"input", "output",
+        "cached", "latency_ms"}) is what earlier calls for the same insight used (tool calls); it is added to the cost."""
         structured = llm.with_structured_output(self.output_schema, method="json_schema", include_raw=True)
         started = time.perf_counter()
         res = structured.invoke(messages, config=config)
@@ -114,6 +163,11 @@ class BaseAgent:
         if out is None:
             raise ValueError(f"{self.name}: the model did not return a valid insight ({res.get('parsing_error')})")
         tokens_in, tokens_out, cached = _usage(res["raw"])
+        if prior_usage:
+            tokens_in += prior_usage.get("input", 0)
+            tokens_out += prior_usage.get("output", 0)
+            cached += prior_usage.get("cached", 0)
+            latency_ms += prior_usage.get("latency_ms", 0)
         try:
             own = json.loads(out.extensions_json or "{}")
             if not isinstance(own, dict):
@@ -130,12 +184,15 @@ class BaseAgent:
         ))
 
     def validate(self, insight: Insight, payload: dict[str, Any], llm, spec: ModelSpec, config: dict | None = None) -> dict[str, Any]:
-        """Second opinion from the configured validation model: is the insight supported by the data?
+        """Second opinion from the configured validation model: is the insight supported by the data? The validator is shown what the analyst was shown
+        (its data and any tool results), not the whole master payload, so it can see the benchmark and the computed figures the analyst used.
         The result is stored under ``extensions.validation``; a failing validator never drops the insight."""
         started = time.perf_counter()
+        seen = self._seen.pop((insight.run_id, insight.extensions.get("req_id")), None)
+        data = seen if seen is not None else f"Data (JSON):\n{json.dumps(self.prepare_input(payload), default=str, separators=(',', ':'))}"
         res = llm.with_structured_output(Verdict, method="json_schema", include_raw=True).invoke([
-            SystemMessage(content="You check an analyst's recommendation against the data. Say whether it is supported and list any problems."),
-            HumanMessage(content=f"Data (JSON):\n{json.dumps(self.prepare_input(payload), default=str, separators=(',', ':'))}\n\nInsight:\n{insight.model_dump_json()}"),
+            SystemMessage(content=VALIDATION_PROMPT),
+            HumanMessage(content=f"{data}\n\nInsight:\n{insight.model_dump_json()}"),
         ], config=config)
         verdict = res["parsed"]
         if verdict is None:

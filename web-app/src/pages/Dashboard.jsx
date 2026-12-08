@@ -460,10 +460,34 @@ function RunSummary({ onOpen }) {
   return (
     <>
       {error && <div className="mb-3 px-4 py-2 rounded-lg text-sm bg-red-500/10 text-red-600" role="alert">{error}</div>}
+      <details className={`${card} p-3 mb-3 text-sm`}>
+        <summary className="cursor-pointer font-medium text-gray-800 dark:text-gray-100">What do Actionable, Grounded and Agent passing checks mean?</summary>
+        <div className="mt-3 grid md:grid-cols-3 gap-4 text-gray-700 dark:text-gray-300">
+          <div>
+            <div className="font-semibold text-gray-800 dark:text-gray-100">Actionable</div>
+            <p className="mt-1">Is it <em>useful</em>? Does the insight tell a recruiter or hiring manager something concrete to do (a named stage, channel, candidate or change, with a next step), rather than a vague or obvious observation?</p>
+            <p className={`${sub} mt-1`}>Who decides: the orchestrator judge, one model that reads every insight in the run. Shown as the share of the run's insights judged actionable.</p>
+          </div>
+          <div>
+            <div className="font-semibold text-gray-800 dark:text-gray-100">Grounded</div>
+            <p className="mt-1">Is it <em>true to the data</em>? Is every figure, stage, channel and candidate it names backed by the evidence it cites and by the requisition's facts? Computed figures count for more than remarks.</p>
+            <p className={`${sub} mt-1`}>Who decides: the same orchestrator judge. Shown as the share of insights judged grounded.</p>
+          </div>
+          <div>
+            <div className="font-semibold text-gray-800 dark:text-gray-100">Agent passing checks</div>
+            <p className="mt-1">Did the agent's <em>own second opinion</em> pass? After an agent writes an insight, a separate validation model, chosen for that agent, checks it against the same data the agent saw and reports any material problem.</p>
+            <p className={`${sub} mt-1`}>Who decides: each agent's own validator, one check per insight. Shown as the share of those checks with no problem; checks that could not run are not counted.</p>
+          </div>
+        </div>
+        <p className={`${sub} mt-3`}>
+          They measure different things, so they can disagree. Grounded and Agent passing checks are both about whether the insight is supported by the data, but they are separate opinions: the agent's validator checks one insight in isolation, while the judge sees the whole run.
+          Actionable is about usefulness: an insight can be accurate and still not actionable (true but vague). Read Actionable and Grounded together: high on both means the run can be acted on; high Grounded with low Actionable means accurate but not much to do.
+        </p>
+      </details>
       <div className={`${card} overflow-x-auto`}>
         <table className="table-auto w-full text-sm">
           <thead className="text-xs uppercase text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700/60">
-            <tr><th className={th}>Run date</th><th className={th}>Run name</th><th className={th}>Run notes</th><th className={th}>LLMs (run / validation)</th><th className={th}>Actionable</th><th className={th}>Grounded</th><th className={th}>Agent passing checks</th><th className={th}>Cost</th><th className={th}>Status</th><th className={th}>Action</th></tr>
+            <tr><th className={th}>Run date</th><th className={th}>Run name</th><th className={th}>Run notes</th><th className={th}>LLMs (run / validation)</th><th className={th} title="The orchestrator judge's verdict: does the insight tell you something concrete to do?">Actionable</th><th className={th} title="The orchestrator judge's verdict: is every figure and name in the insight backed by the data it cites?">Grounded</th><th className={th} title="Each agent's own validator: share of its independent checks that found no material problem">Agent passing checks</th><th className={th}>Cost</th><th className={th}>Status</th><th className={th}>Action</th></tr>
           </thead>
           <tbody>
             {(rows ?? []).map((r) => (

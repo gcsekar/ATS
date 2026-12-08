@@ -57,7 +57,8 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
                     conn.close()
             except Exception:  # database unreachable or an older one without prompt versions: fall back to the agent's own prompt
                 log.warning("%s: default prompt not read from the database, using the built-in prompt", agent.name)
-            agent.system_prompt = prompt["prompt"] if prompt else fallback_prompt
+            # the base prompt IS the agent's prompt.md: use the file, which is always current, rather than the database copy that is only refreshed when the Prompts screen is opened
+            agent.system_prompt = fallback_prompt if (not prompt or prompt["is_base"]) else prompt["prompt"]
 
             def finish(insights):
                 out = []
@@ -115,7 +116,7 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
                     log.warning("orchestrator: default prompt not read from the database, using the built-in prompt")
             finally:
                 conn.close()
-            analysis = judge_run(insights, state["payload"], model_factory(spec), spec, prompt["prompt"] if prompt else JUDGE_PROMPT, config)
+            analysis = judge_run(insights, state["payload"], model_factory(spec), spec, JUDGE_PROMPT if (not prompt or prompt["is_base"]) else prompt["prompt"], config)
             if prompt:
                 analysis["prompt_version"] = {"id": prompt["id"], "name": prompt["name"]}
             conn = db.connect_rw(db_path)

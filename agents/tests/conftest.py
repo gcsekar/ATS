@@ -49,6 +49,19 @@ class FakeLLM:
             recommendation="Source more from Dice.", evidence=[EvidenceItem(type="stat", ref="x", value=0.4, score=None, candidate_ids=None, text=None)], confidence=0.7,
             alternative=Alternative(description="Use the small tier.", tradeoff="Lower cost, less nuance."), extensions_json='{"k": 1}')
         self.calls = []
+        self.tool_script = []       # successive rounds of tool calls a bound model makes: [[{"name": ..., "args": {...}}, ...], ...]
+        self.tool_rounds = []       # the messages each tool-calling round was given
+
+    def bind_tools(self, tools):
+        outer = self
+
+        class Bound:
+            def invoke(self, messages, config=None):
+                outer.tool_rounds.append(list(messages))
+                plan = outer.tool_script.pop(0) if outer.tool_script else []
+                calls = [{"name": c["name"], "args": c["args"], "id": f"call_{len(outer.tool_rounds)}_{i}", "type": "tool_call"} for i, c in enumerate(plan)]
+                return AIMessage(content="" if calls else "DONE", tool_calls=calls, usage_metadata={"input_tokens": 30, "output_tokens": 5, "total_tokens": 35})
+        return Bound()
 
     def with_structured_output(self, schema, include_raw=False, method=None):
         outer = self

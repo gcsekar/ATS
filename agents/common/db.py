@@ -119,7 +119,7 @@ def load_agent_models(conn) -> dict:
 
 def load_default_prompt(conn, agent: str) -> dict | None:
     """The prompt version chosen as default for the agent (Settings > Agents > Configuration > Prompts), or None."""
-    r = conn.execute("SELECT id, name, prompt FROM agent_prompts WHERE agent = ? AND is_default = 1", (agent,)).fetchone()
+    r = conn.execute("SELECT id, name, prompt, is_base FROM agent_prompts WHERE agent = ? AND is_default = 1", (agent,)).fetchone()
     return dict(r) if r and r["prompt"].strip() else None
 
 

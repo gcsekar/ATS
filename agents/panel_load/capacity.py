@@ -1,4 +1,4 @@
-"""Interviewer capacity for the Sourcing agent (KAN-38): how many interviewers of the right type can interview on each coming working day,
+"""Interviewer capacity for the Panel Load agent (KAN-38, KAN-42): how many interviewers of the right type can interview on each coming working day,
 so slow interview stages can be explained by (or ruled out as) a lack of available interviewers."""
 from __future__ import annotations
 

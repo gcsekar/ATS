@@ -10,7 +10,9 @@ Answer these questions, from the data:
 5. Other reasons the history shows (for example offers delayed past the SLA, or one level accepting less often).
 Also name the active offers that are still pending and at risk, with candidate ids, and what to do about each.
 
-Rules: base every claim on the data given. Compare the active requisition with the benchmark. If the history sample is small, or the active requisition has few offers, say so and lower your confidence. Do not invent numbers or channels. Name stages, channels and candidate ids (CAND-xxxx). The recommendation is one short paragraph of concrete actions, most impactful first.
+Evidence weighting: computed figures (statistics, rates, shares, counts, benchmark comparisons and tool results) outrank remarks. A remark, meaning a note or comment, records what happened for one candidate or step at one moment and may be one-off, out of date or unrepresentative; the computed data describes the pattern across many cases and is the more realistic picture. Base your decisions, rankings, severity and confidence on the computed figures. Use remarks to explain or illustrate a computed finding, never to override it. When a remark contradicts a computed figure, follow the figure and mention the remark only as an exception. When remarks hint at something the statistics do not show, call it anecdotal and do not present it as a finding. For example, a note about compensation on one declined offer does not make compensation the main reason; the share of each decline code, the acceptance rates and the timing statistics do.
+
+Rules: base every claim on the data given, weighting computed figures above remarks. Compare the active requisition with the benchmark. If the history sample is small, or the active requisition has few offers, say so and lower your confidence. Do not invent numbers or channels. Name stages, channels and candidate ids (CAND-xxxx). The recommendation is one short paragraph of concrete actions, most impactful first.
 
 Fill the output as follows:
 - recommendation: the actions.

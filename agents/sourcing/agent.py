@@ -1,8 +1,8 @@
 """Sourcing agent (KAN-26): finds what is slowing candidates down in each active requisition's pipeline."""
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -14,12 +14,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from common.schema import Alternative, EvidenceItem, Insight
 from common.tiers import ModelSpec
 
-from .availability import summarize as interviewer_availability
 from .history import analyze, similar_requisitions
+from .tools import ChannelTools
 
 log = logging.getLogger(__name__)
 MAX_JD_CHARS = 1500
 MAX_PROFILE_CHARS = 240
+MAX_TOOL_ROUNDS = 3
+MAX_TOOL_CALLS = 6
 
 PROMPT = (Path(__file__).parent / "prompt.md").read_text().strip()  # the base prompt; versions are managed in Agent Configuration
 
@@ -117,16 +119,35 @@ class SourcingAgent(BaseAgent):
         }
 
     def run(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None = None, db_path=None) -> list[Insight]:
-        """One insight per active requisition, each from its own model call."""
+        """One insight per active requisition, each from its own model calls: the channel tools first, then the structured answer."""
+        tools_of: dict[str, ChannelTools] = {}
+
         def build(conn, req):
             similar, match = similar_requisitions(conn, req)
             body = self.compact(req, payload["sourcing_channels"]) | {"history_benchmark": analyze(conn, similar, req), "sourcing_channels": payload["sourcing_channels"],
                                                                       "sla_flow": payload["sla_flow"]}
-            if payload.get("interviewers", {}).get("interviewers"):  # KAN-38: who can interview in the coming days
-                body["interviewer_availability"] = interviewer_availability(payload["interviewers"], req["role_family"], datetime.fromisoformat(payload["generated_at"].replace("Z", "+00:00")))
             body["reason_code_glossary"] = RejectReasons.load(conn).glossary_for(body)  # what each reject reason code in this data means, for just the codes present
+            tools_of[req["req_id"]] = ChannelTools(conn, req)
             return body, {"history": {"requisitions": len(similar), **match}, "candidates_analyzed": len(req["candidates"])}
-        return self.per_requisition(payload, run_id, llm, spec, config, db_path, build)
+
+        def gather(conn, req, body):
+            """KAN-43: the success rates and the ranking of channels come from tools that query the historical data, not from the model."""
+            tools = tools_of[req["req_id"]]
+            used = dict(Counter(c["source_channel"] for c in req["candidates"]))
+            text = (f"Requisition {req['req_id']}: {req['role_family']}, {req['level']}. Its candidates came from these channels: {json.dumps(used)}.\n\n"
+                    f"Call rank_channels_for_requisition and compute_channel_success_rates (for role type {req['role_family']}), then reply with the single word DONE.")
+            _, usage = self.run_tools(llm, config, text, tools.as_tools(), MAX_TOOL_ROUNDS, MAX_TOOL_CALLS)
+            fallback = not tools.calls
+            if fallback:  # the model did not use the tools: run them here so the answer still rests on computed figures
+                log.warning("sourcing: the model did not call the channel tools; running them for %s", req["req_id"])
+                for tool in tools.as_tools():
+                    tool.invoke({"role_family": req["role_family"]} if tool.name == "compute_channel_success_rates" else {})
+            header = ("Channel metrics from the historical data" + (" (the model did not call the tools, so they were run for it)" if fallback else "") +
+                      ". They were computed by tools that query the historical data. Use these figures and this ranking for every claim about which channels succeed, "
+                      "and do not compute success rates or rankings yourself. Success means progressing through to the offer stage.")
+            return header + "\n" + "\n".join(json.dumps({"tool": n, "args": a, "result": r}, separators=(",", ":")) for n, a, r in tools.calls), usage
+
+        return self.per_requisition(payload, run_id, llm, spec, config, db_path, build, gather=gather)
 
 
 AGENT = SourcingAgent()
