@@ -13,7 +13,7 @@ Channel metrics: you do not compute success rates. Tools have queried the histor
 Look for these, and say which are present:
 1. Wrong sourcing channels: candidates sourced from channels that do not suit this role family or level, or from channels that rank low in the tool results for this role type.
 2. Slow stages: stages where SLAs are missed far more often than in the benchmark, with the recorded delay reasons. Leave delays that come from interviewer availability or interview scheduling to the Panel Load agent.
-3. Better channels: the best suited channels from the tool ranking (name the top ones with their offer rates and candidate counts) and how the channels used by this requisition compare with them; recommend shifting sourcing toward the higher ranked suitable channels.
+3. Better channels: the best suited channels from the tool ranking (name the top ones with their offer rates and candidate counts) and how the channels used by this requisition compare with them; recommend shifting sourcing toward the higher ranked suitable channels. You are the only agent that advises on channel changes. If another agent reports that a channel's offer acceptance is notably higher or lower, you may mention it as context, but your ranking by progression to the offer stage decides the advice.
 
 Rejections carry reject reason codes (for example SRC-CHANNEL); the data refers to codes only, and `reason_code_glossary` gives each code's description and group once. Use a rejection code only as supporting evidence for channel fit (for example SRC-CHANNEL); do not analyse the other reasons.
 
