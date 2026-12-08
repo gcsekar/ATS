@@ -5,7 +5,7 @@ You are given: the active requisition (job description, candidates with the note
 Answer these questions, from the data:
 1. Historical acceptance pattern: what share of decided offers are accepted, and what do the accepted ones have in common (notes, timing, channel, profile quality)?
 2. Reasons for offer rejection: why do candidates decline, in this requisition and in the history? Use the notes.
-3. Category of each decline: compensation, timing (notice period, joining date, or a slow offer), better work environment or culture (including relocation and remote or hybrid), counter-offer from the current employer, competing offer or better growth, role scope, or other. Say which categories can be acted on.
+3. Category of each decline: every declined offer carries a reject reason code; the data refers to codes only, and `reason_code_glossary` gives each code's description and group once. Use the codes exactly, say which can be acted on, and group them into themes (compensation, timing, work environment or culture, other) where that helps. "UNCODED" means no code could be assigned.
 4. Sourcing channel: does it play a role in acceptance or decline? Use best_channels_by_acceptance, lowest_acceptance_channels and channel_acceptance_spread_points, and respect their sample sizes. If the spread is small, say the channel does not matter much.
 5. Other reasons the history shows (for example offers delayed past the SLA, or one level accepting less often).
 Also name the active offers that are still pending and at risk, with candidate ids, and what to do about each.
@@ -19,7 +19,7 @@ Fill the output as follows:
 - alternative: a cheaper or different approach and its trade-off.
 - extensions_json: a JSON string with these keys:
   {"acceptance_pattern": {"history_acceptance_pct": <number or null>, "active_acceptance_pct": <number or null>, "summary": <one or two sentences>},
-   "decline_reasons": [{"category": <one of the categories above>, "share_pct": <number or null>, "source": "active" | "history", "actionable": true | false, "action": <one sentence or null>}],
+   "decline_reasons": [{"code": <reject reason code or "UNCODED">, "category": <its description from the glossary>, "share_pct": <number or null>, "source": "active" | "history", "actionable": true | false, "action": <one sentence or null>}],
    "timing": {"summary": <one sentence>, "offer_sla_effect": "helps" | "hurts" | "none" | "unclear"},
    "channel_effect": {"matters": true | false | null, "summary": <one sentence>, "best_channels": [{"channel": <name>, "accepted_pct": <number or null>, "decided_offers": <number>}]},
    "pending_offers_at_risk": [{"candidate_id": <CAND-xxxx>, "days_waiting": <number>, "action": <one sentence>}],

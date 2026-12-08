@@ -10,7 +10,9 @@ from common.schema import Insight
 from common.tiers import ModelSpec
 from sourcing.agent import SourcingAgent
 
-from .history import analyze, categorize, similar_requisitions
+from common.reasons import RejectReasons
+
+from .history import analyze, similar_requisitions
 
 PROMPT = (Path(__file__).parent / "prompt.md").read_text().strip()  # the base prompt; versions are managed in Agent Configuration
 
@@ -23,27 +25,28 @@ class RejectionPatternAgent(BaseAgent):
     implemented = True
 
     @staticmethod
-    def rejection_summary(req: dict[str, Any]) -> dict[str, Any]:
-        """The active requisition's own rejections: counts by stage, reason and channel, and each one with its note."""
+    def rejection_summary(req: dict[str, Any], reasons: RejectReasons) -> dict[str, Any]:
+        """The active requisition's own rejections: counts by stage and reason, and each one with its note."""
         rejected = [c for c in req["candidates"] if c["status"] == "Rejected"]
         details = []
         for c in rejected:
             rej = c["rejection"] or {}
-            details.append({"candidate_id": c["candidate_id"], "source_channel": c["source_channel"], "profile_quality": c["data_quality"], "stage": rej.get("stage"),
-                            "reason_category": categorize(rej.get("reason_code")), "note": rej.get("reason_code"), "rejected_at": rej.get("rejected_at")})
-        sent = Counter(c["source_channel"] for c in req["candidates"])
-        out = Counter(c["source_channel"] for c in rejected)
+            details.append({"candidate_id": c["candidate_id"], "profile_quality": c["data_quality"], "stage": rej.get("stage"),
+                            "code": reasons.key(rej.get("reason_cd"), rej.get("reason_code")), "note": rej.get("reason_code"), "rejected_at": rej.get("rejected_at")})
         return {"candidates": len(req["candidates"]), "rejected": len(rejected), "rejected_pct": round(100 * len(rejected) / len(req["candidates"]), 1) if req["candidates"] else None,
-                "by_stage": dict(Counter(d["stage"] for d in details)), "by_reason": dict(Counter(d["reason_category"] for d in details)),
-                "by_channel": {ch: {"candidates": n, "rejected": out[ch]} for ch, n in sent.items()}, "rejections": details}
+                "by_stage": dict(Counter(d["stage"] for d in details)), "by_reason": dict(Counter(d["code"] for d in details)),
+                "rejections": details}
 
     def run(self, payload: dict[str, Any], run_id: str, llm, spec: ModelSpec, config: dict | None = None, db_path=None) -> list[Insight]:
         """One insight per active requisition, each from its own model call."""
         def build(conn, req):
             similar, match = similar_requisitions(conn, req)
+            reasons = RejectReasons.load(conn)
             body = SourcingAgent.compact(req, payload["sourcing_channels"]) | {
-                "active_rejections": self.rejection_summary(req), "history_benchmark": analyze(conn, similar, req),
-                "sourcing_channels": payload["sourcing_channels"], "sla_flow": payload["sla_flow"]}
+                "active_rejections": self.rejection_summary(req, reasons), "history_benchmark": analyze(conn, similar, req),
+                "sla_flow": payload["sla_flow"]}
+            body["active_stats"].pop("channel_fit", None)  # channel quality is the Sourcing agent's subject, not this agent's
+            body["reason_code_glossary"] = reasons.glossary_for(body)  # what each code in this data means, for just the codes present
             return body, {"history": {"requisitions": len(similar), **match}, "candidates_analyzed": len(req["candidates"])}
         return self.per_requisition(payload, run_id, llm, spec, config, db_path, build)
 

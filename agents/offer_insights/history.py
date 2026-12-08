@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from common.privacy import scrub
+from common.reasons import RejectReasons
 from common.similar import similar_requisitions as _similar
 from common.stats import channel_suits, load_channels, rate
 
@@ -15,21 +16,7 @@ LIMIT = 100
 MIN_CHANNEL_N = 10   # a channel needs this many decided offers before it is ranked
 MAX_SAMPLE_NOTES = 10
 
-# Why an offer was declined. First match wins; notes are free text, so they are sorted by keyword.
-CATEGORIES = [
-    ("Counter-offer from current employer", r"counter-?offer"),
-    ("Compensation", r"compensation|salary|package|\bpay\b|bonus|equity"),
-    ("Timing (notice period / joining date)", r"notice period|joining date|timing|start date|too slow|took too long"),
-    ("Better work environment / culture", r"relocat|remote|hybrid|work-mode|work mode|environment|culture|work-life|flexib|\bteam\b|commute"),
-    ("Competing offer / better growth", r"competing|growth|another offer|other offer|career"),
-    ("Role scope", r"scope|responsibilit|seniority|title"),
-]
-_COMPILED = [(name, re.compile(rx, re.I)) for name, rx in CATEGORIES]
 EXTENDED, ACCEPTED, DECLINED = (re.compile(rx, re.I) for rx in (r"offer.*extend", r"offer.*accept", r"offer.*reject"))
-
-
-def categorize(text: str | None) -> str:
-    return next((name for name, rx in _COMPILED if rx.search(text or "")), "Other")
 
 
 def similar_requisitions(conn, req: dict[str, Any], limit: int = LIMIT):
@@ -42,7 +29,7 @@ def offers_of(events: list, rejections: list) -> dict[int, dict[str, Any]]:
     by_cand: dict[int, list] = defaultdict(list)
     for e in events:
         by_cand[e["candidate_id"]].append(e)
-    reasons = {j["candidate_id"]: j["reason_code"] for j in rejections if re.search(r"offer", j["stage"], re.I)}
+    reasons = {j["candidate_id"]: (j["reason_code"], j["reason_cd"]) for j in rejections if re.search(r"offer", j["stage"], re.I)}
     out = {}
     for cid, evs in by_cand.items():
         ext = next((e for e in evs if EXTENDED.search(e["stage"])), None)
@@ -54,7 +41,7 @@ def offers_of(events: list, rejections: list) -> dict[int, dict[str, Any]]:
             outcome = "declined"
         else:
             outcome = "pending"
-        out[cid] = {"outcome": outcome, "event": ext, "reason": reasons.get(cid)}
+        out[cid] = {"outcome": outcome, "event": ext, "reason": reasons.get(cid, (None, None))[0], "reason_cd": reasons.get(cid, (None, None))[1]}
     return out
 
 
@@ -82,7 +69,8 @@ def analyze(conn, reqs: list, requisition: dict[str, Any]) -> dict[str, Any]:
 
     # why offers were declined
     declined = {cid: o for cid, o in offers.items() if o["outcome"] == "declined"}
-    cat = {cid: categorize(o["reason"]) for cid, o in declined.items()}
+    reject_reasons = RejectReasons.load(conn)  # the reject reason codes (reject_reasons table); notes without a code are coded by its patterns
+    cat = {cid: reject_reasons.key(o["reason_cd"], o["reason"]) for cid, o in declined.items()}  # a reject reason code, or "UNCODED"
     counts = Counter(cat.values())
     quote: dict[str, str] = {}
     samples = []
@@ -91,8 +79,8 @@ def analyze(conn, reqs: list, requisition: dict[str, Any]) -> dict[str, Any]:
         note = scrub(o["reason"], c["name"]) or ""
         quote.setdefault(cat[cid], note[:180])
         if len(samples) < MAX_SAMPLE_NOTES and cid % max(1, len(declined) // MAX_SAMPLE_NOTES) == 0:
-            samples.append({"req_id": f"REQ-{c['req_id']:04d}", "candidate_id": f"CAND-{c['id']:04d}", "category": cat[cid], "note": note})
-    decline_reasons = [{"reason": k, "count": v, "share_pct": rate(v, len(declined)), "example": quote[k]} for k, v in counts.most_common()]
+            samples.append({"req_id": f"REQ-{c['req_id']:04d}", "candidate_id": f"CAND-{c['id']:04d}", "code": cat[cid], "note": note})
+    decline_reasons = [{"code": k, "count": v, "share_pct": rate(v, len(declined)), "example": quote[k]} for k, v in counts.most_common()]
 
     # how long the decision took, and whether a slow offer stage went with more declines
     closed = [o["event"] for o in decided.values()]

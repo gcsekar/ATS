@@ -171,7 +171,7 @@ function AgentConfiguration() {
   const select = (a, key) => (
     <select className="form-select w-56" aria-label={`${key === 'execution_model_id' ? 'Execution' : 'Validation'} LLM for ${a.agent}`} disabled={saving === a.agent}
       value={a[key] ?? ''} onChange={(e) => change(a, key, e.target.value)}>
-      <option value="">Default (tier)</option>
+      <option value="">{a.kind === 'orchestrator' ? 'Default (medium tier)' : 'Default (tier)'}</option>
       {data.models.map((m) => <option key={m.id} value={m.id}>{label(m)}</option>)}
     </select>
   );
@@ -215,11 +215,11 @@ function AgentConfiguration() {
                   {data.agents.map((a) => (
                     <tr key={a.agent}>
                       <td className={td}>
-                        <div className="font-medium">{a.agent}</div>
+                        <div className="font-medium">{a.agent}{a.kind === 'orchestrator' && <span className="ml-2 align-middle rounded-full px-2 py-0.5 text-xs font-semibold bg-violet-500/15 text-violet-600">Orchestrator</span>}</div>
                         {a.description && <div className="text-xs text-gray-500 dark:text-gray-400 max-w-xs">{a.description}</div>}
                       </td>
-                      <td className={td}>{select(a, 'execution_model_id')}</td>
-                      <td className={td}><Cost model={byId.get(a.execution_model_id)} /></td>
+                      <td className={td}>{a.kind === 'orchestrator' ? <span className="text-xs text-gray-500 dark:text-gray-400">Not used</span> : select(a, 'execution_model_id')}</td>
+                      <td className={td}>{a.kind === 'orchestrator' ? <span className="text-gray-400">—</span> : <Cost model={byId.get(a.execution_model_id)} />}</td>
                       <td className={td}>{select(a, 'validation_model_id')}</td>
                       <td className={td}><Cost model={byId.get(a.validation_model_id)} /></td>
                       <td className={td}><button className="btn-sm border-gray-200 dark:border-gray-700/60 hover:border-gray-300 text-gray-800 dark:text-gray-300" onClick={() => setPromptsFor(a)}>Prompts</button></td>
@@ -229,7 +229,7 @@ function AgentConfiguration() {
                 </tbody>
               </table>
             </div>
-            <div className="text-xs mt-2 text-gray-500 dark:text-gray-400">“Default (tier)” uses the agent's model tier (small / medium / large). Leave Validation empty to skip validation.</div>
+            <div className="text-xs mt-2 text-gray-500 dark:text-gray-400">“Default (tier)” uses the agent's model tier (small / medium / large). Leave Validation empty to skip validation. The Orchestrator has no execution LLM: its validation LLM judges the consolidated output of every run (Dashboard → Run Analysis), and falls back to the medium tier when empty.</div>
           </div>
         </main>
       </div>

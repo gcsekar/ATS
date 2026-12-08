@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from common.privacy import scrub
+from common.reasons import RejectReasons
 from common.similar import similar_requisitions as _similar
 
 LIMIT = 50
@@ -93,16 +94,12 @@ def analyze(conn, reqs: list, requisition: dict[str, Any]) -> dict[str, Any]:
     for row in jd_table:
         row["fulfilled_pct"] = rate(row["fulfilled"], row["requisitions"])
 
-    # why candidates were rejected, from the stored rejection reasons
+    # why candidates were rejected: the reject reason code of each rejection ("UNCODED" when none could be assigned), with a sample of the notes
+    reject_reasons = RejectReasons.load(conn)
     reasons: Counter = Counter()
     for j in rejections:
         c = cands[j["candidate_id"]]
-        text = scrub(j["reason_code"], c["name"]) or ""
-        text = re.sub(r"^Rejected at [^.]*\.\s*", "", text)
-        first = c["name"].split()[0] if c["name"].split() else ""
-        if first:  # group identical reasons whichever candidate they mention
-            text = re.sub(rf"\b{re.escape(first)}\b", "the candidate", text)
-        reasons[text.split(". ")[0][:110]] += 1
+        reasons[reject_reasons.key(j["reason_cd"], j["reason_code"])] += 1
         if len(samples) < MAX_SAMPLE_NOTES and (j["id"] % max(1, len(rejections) // MAX_SAMPLE_NOTES) == 0):
             samples.append({"req_id": f"REQ-{c['req_id']:04d}", "candidate_id": f"CAND-{c['id']:04d}", "stage": j["stage"], "note": scrub(j["reason_code"], c["name"])})
 
@@ -114,6 +111,6 @@ def analyze(conn, reqs: list, requisition: dict[str, Any]) -> dict[str, Any]:
         "by_stage_worst_first": stages, "by_requisition_jd_quality": jd_table, "by_candidate_profile_quality": table(prof, "profile_quality"),
         "by_channel_fit": table(fit, "channel_fit"), "top_channels": table(chan, "channel")[:8],
         "top_sla_delay_reasons": [{"reason": k, "count": v} for k, v in delay_reasons.most_common(6)],
-        "top_rejection_reasons": [{"reason": k, "count": v} for k, v in reasons.most_common(8)],
+        "top_rejection_reasons": [{"code": k, "count": v} for k, v in reasons.most_common(8)],
         "sample_rejection_notes": samples,
     }

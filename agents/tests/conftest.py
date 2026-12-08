@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -55,5 +56,12 @@ class FakeLLM:
         class Runner:
             def invoke(self, messages, config=None):
                 outer.calls.append(messages)
+                if schema.__name__ == "RunJudgment":  # the orchestrator's run-level judge: judge every insight it is shown as sound
+                    ids = [i["insight_id"] for i in json.loads(messages[1].content.split("\n", 1)[1])["insights"]]
+                    agents = sorted({i["agent"] for i in json.loads(messages[1].content.split("\n", 1)[1])["insights"]})
+                    parsed = schema(overall_trust="High", overall_summary="All insights are sound.", cross_agent_issues=[], top_actions=["Act."],
+                                    insights=[dict(insight_id=i, actionable=True, actionable_reason="Names a stage.", grounded=True, grounded_reason="Cites data.", unsupported_claims=[]) for i in ids],
+                                    agents=[dict(agent=a, summary="Reliable.", concerns=[]) for a in agents])
+                    return {"raw": AIMessage(content="", usage_metadata={"input_tokens": 50, "output_tokens": 10, "total_tokens": 60}), "parsed": parsed}
                 return {"raw": AIMessage(content="", usage_metadata={"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}), "parsed": outer.output}
         return Runner()

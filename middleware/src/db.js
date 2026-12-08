@@ -158,6 +158,106 @@ db.exec(`
     validation_model_id  INTEGER REFERENCES llm_pricing(id)
   );
 `);
+// Reject reason codes (KAN-36 follow-up): a controlled list for why a candidate was rejected or declined an offer. Rejections keep their
+// free-text note (reason_code, the legacy column name) and now also a code (reason_cd). `pattern` is a case-insensitive regular expression
+// used to code notes that have no code yet (existing history, generated data, free text); it is tried in sort_order, first match wins.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS reject_reasons (
+    code       TEXT PRIMARY KEY,
+    label      TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    pattern    TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL,
+    is_active  INTEGER NOT NULL DEFAULT 1
+  );
+`);
+if (!db.prepare('PRAGMA table_info(rejections)').all().some((c) => c.name === 'reason_cd')) db.exec('ALTER TABLE rejections ADD COLUMN reason_cd TEXT REFERENCES reject_reasons(code)');
+const SEED_REASONS = [
+  ['OFR-COUNTER', 'Accepted a counter-offer from the current employer', 'Offer', 'counter-?offer'],
+  ['OFR-COMP', 'Higher compensation elsewhere', 'Offer', 'compensation|higher.*package|salary'],
+  ['OFR-NOTICE', 'Notice period and joining date could not be aligned', 'Offer', 'notice period|joining date'],
+  ['OFR-RELOC', 'Relocation or work-mode (remote/hybrid) constraints', 'Offer', 'relocat|work-mode|remote|hybrid'],
+  ['OFR-SCOPE', 'Role scope smaller than expected', 'Offer', 'scope'],
+  ['OFR-COMPETE', 'Chose a competing offer with a stronger growth path', 'Offer', 'competing|growth'],
+  ['SRC-CHANNEL', 'Sourced from a poor-fit channel', 'Sourcing', 'poor-fit|poor fit'],
+  ['TECH-JD', 'Vague or unrealistic job description led to a mismatched profile', 'Job description', 'job description.*(vague|unrealistic|misaligned|did not accurately|expectations)|vague job description|vague or unrealistic|description.s vague'],
+  ['TECH-STACK', 'Missing several required technologies', 'Technical', 'missing several required|lacked several technologies|required technologies'],
+  ['TECH-DESIGN', 'Weak system design and problem solving for the level', 'Technical', 'system design|problem[- ]solving'],
+  ['TECH-CODE', 'Poor code quality or limited core concepts in the coding exercise', 'Technical', 'coding exercise|code quality'],
+  ['TECH-SHALLOW', 'Core technical skills too shallow, gaps in fundamentals', 'Technical', 'too shallow|fundamentals'],
+  ['TECH-DEPTH', 'Could not show hands-on depth in the primary tech stack', 'Technical', 'hands-on|technical depth|deep expertise|primary tech stack'],
+  ['LEAD-VISION', 'Could not articulate a clear vision or strategy expected of a leader', 'Leadership', 'vision|strategy'],
+  ['LEAD-PEOPLE', 'Weak people-management examples (coaching, feedback, conflict)', 'Leadership', 'people-management|coaching'],
+  ['LEAD-TEAM', 'Limited evidence of leading and growing a team', 'Leadership', 'leading and growing|growing a team'],
+  ['SOFT-INFLUENCE', 'Struggled to influence stakeholders and communicate across teams', 'Soft skills', 'influence'],
+  ['SOFT-OWNER', 'Low ownership and weak stakeholder communication', 'Soft skills', 'ownership'],
+  ['SOFT-LISTEN', 'Did not listen well or handle disagreement constructively', 'Soft skills', 'listen|disagreement'],
+  ['SOFT-ARTIC', 'Poor articulation of past decisions, trade-offs and impact', 'Soft skills', 'articulat|trade-offs|unclear'],
+  ['SOFT-COLLAB', 'Weak interpersonal skills and limited collaboration with peers', 'Soft skills', 'interpersonal|collaboration'],
+  ['OTH-OTHER', 'Other reason (explain in the feedback)', 'Other', ''],
+];
+{
+  const ins = db.prepare('INSERT OR IGNORE INTO reject_reasons (code, label, group_name, pattern, sort_order) VALUES (?, ?, ?, ?, ?)');
+  SEED_REASONS.forEach(([code, label, group, pattern], i) => ins.run(code, label, group, pattern, (i + 1) * 10));
+}
+
+// A run can be given a name and notes for future reference (Dashboard > Run Analysis); the agents never write these.
+for (const col of ['name', 'notes']) {
+  if (!db.prepare('PRAGMA table_info(agent_runs)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE agent_runs ADD COLUMN ${col} TEXT`);
+}
+// Interviewers and when they are unavailable (KAN-38). Weekends and US federal holidays are always unavailable and are not stored per
+// interviewer; us_holidays holds the holiday dates (filled by interviewers.js) so the Python agents can use the same list.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS interviewers (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    name           TEXT NOT NULL,
+    interview_type TEXT NOT NULL CHECK (interview_type IN ('Engineering','Non-Engineering'))
+  );
+  CREATE TABLE IF NOT EXISTS interviewer_unavailability (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    interviewer_id   INTEGER NOT NULL REFERENCES interviewers(id) ON DELETE CASCADE,
+    unavailable_from TEXT NOT NULL,
+    unavailable_to   TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_unavailability_interviewer ON interviewer_unavailability(interviewer_id);
+  CREATE TABLE IF NOT EXISTS us_holidays (date TEXT PRIMARY KEY, name TEXT NOT NULL);
+`);
+// Interviews scheduled when a candidate is moved to an interview step (KAN-41), and comments saved without moving the candidate.
+// The interviewer's name is kept with the booking so the record still reads after an interviewer is deleted.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS interviews (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id     INTEGER NOT NULL REFERENCES candidates(id),
+    stage            TEXT NOT NULL,
+    interviewer_id   INTEGER NOT NULL,
+    interviewer_name TEXT NOT NULL,
+    interview_type   TEXT NOT NULL,
+    starts_at        TEXT NOT NULL,
+    ends_at          TEXT NOT NULL,
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_interviews_interviewer ON interviews(interviewer_id, starts_at);
+  CREATE INDEX IF NOT EXISTS idx_interviews_candidate ON interviews(candidate_id);
+  CREATE TABLE IF NOT EXISTS candidate_comments (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    stage        TEXT NOT NULL,
+    comment      TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_comments_candidate ON candidate_comments(candidate_id);
+`);
+// Run-level judgment of the consolidated agent output, written by the Python orchestrator after every run (KAN-35).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS run_analysis (
+    run_id     TEXT PRIMARY KEY REFERENCES agent_runs(run_id),
+    status     TEXT NOT NULL,
+    model      TEXT,
+    analysis   TEXT,
+    error      TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+`);
 // Global agent settings (key/value), e.g. how much of each run is sent to LangSmith (trace_mode: full | compact).
 db.exec(`CREATE TABLE IF NOT EXISTS agent_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
 // Prompt versions per agent (KAN-30). The base prompt (is_base) comes from agents/<agent>/prompt.md and cannot be removed;

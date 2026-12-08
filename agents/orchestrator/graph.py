@@ -14,6 +14,7 @@ from common.base_agent import BaseAgent, PartialFailure
 from common.schema import Insight, validate_insight
 from common.tiers import ModelSpec, make_model, spec_for_tier, tier_for
 
+from .judge import PROMPT as JUDGE_PROMPT, judge_run
 from .payload import build_master_payload
 from .registry import discover
 
@@ -96,9 +97,46 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
             conn.close()
         return {"stored": stored, "errors": errors}
 
+    def judge(state: State, config=None) -> State:
+        """Run-level judgment of the consolidated insights (KAN-35), by the model chosen for "orchestrator" in Agent Configuration."""
+        run_id = state["run_id"]
+        try:
+            conn = db.connect_rw(db_path)
+            try:
+                insights = db.load_run_insights(conn, run_id)
+                if not insights:
+                    db.save_run_analysis(conn, run_id, "skipped", None, None, "no insights to judge")
+                    return {}
+                spec = judge_spec(conn)
+                prompt = None
+                try:
+                    prompt = db.load_default_prompt(conn, "orchestrator")
+                except Exception:
+                    log.warning("orchestrator: default prompt not read from the database, using the built-in prompt")
+            finally:
+                conn.close()
+            analysis = judge_run(insights, state["payload"], model_factory(spec), spec, prompt["prompt"] if prompt else JUDGE_PROMPT, config)
+            if prompt:
+                analysis["prompt_version"] = {"id": prompt["id"], "name": prompt["name"]}
+            conn = db.connect_rw(db_path)
+            try:
+                db.save_run_analysis(conn, run_id, "complete", spec.model_id, analysis)
+            finally:
+                conn.close()
+            return {}
+        except Exception as e:  # a failing judge never drops the insights; the run is reported as partial
+            log.warning("orchestrator judge failed: %s", e)
+            conn = db.connect_rw(db_path)
+            try:
+                db.save_run_analysis(conn, run_id, "failed", None, None, f"{type(e).__name__}: {e}")
+            finally:
+                conn.close()
+            return {"errors": [{"agent": "orchestrator", "error": f"run judgment failed: {type(e).__name__}: {e}"}]}
+
     g = StateGraph(State)
     g.add_node("ingest", ingest)
     g.add_node("finalize", finalize)
+    g.add_node("judge", judge)
     g.add_edge(START, "ingest")
     for a in agents:
         g.add_node(f"agent_{a.name}", agent_node(a))
@@ -106,8 +144,15 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
         g.add_edge(f"agent_{a.name}", "finalize")
     if not agents:
         g.add_edge("ingest", "finalize")
-    g.add_edge("finalize", END)
+    g.add_edge("finalize", "judge")
+    g.add_edge("judge", END)
     return g.compile()
+
+
+def judge_spec(conn) -> ModelSpec:
+    """The model that judges a run: the Orchestrator's LLM in Agent Configuration, else the medium tier."""
+    configured = db.load_agent_models(conn).get("orchestrator", {})
+    return configured.get("validation") or configured.get("execution") or spec_for_tier(tier_for("orchestrator", None, "medium"), db.load_pricing(conn), db.load_tier_models(conn))
 
 
 def choose_models(agents: list[BaseAgent], cli_tiers: dict[str, str] | None, conn) -> tuple[dict, dict]:
@@ -144,6 +189,8 @@ def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_p
     conn = db.connect_rw(db_path)
     try:
         specs, chosen = choose_models(agents, tiers, conn)
+        judge_model = judge_spec(conn)
+        chosen["orchestrator"] = {"execution": None, "validation": judge_model.model_id, "source": "config" if db.load_agent_models(conn).get("orchestrator", {}).get("validation") else "tier"}
         trace_mode = trace_mode or db.load_trace_mode(conn)  # Settings > Agents > Configuration; --trace overrides it for one run
         db.start_run(conn, run_id, datetime.now(timezone.utc).isoformat(), chosen)
     finally:
@@ -165,4 +212,9 @@ def run(tiers: dict[str, str] | None = None, only: list[str] | None = None, db_p
             db.finish_run(conn, run_id, datetime.now(timezone.utc).isoformat(), status, req_count, errors)
         finally:
             conn.close()
-    return {"run_id": run_id, "status": status, "requisitions": req_count, "insights_stored": stored, "models": chosen, "tracing": {"enabled": traced, "mode": trace_mode if traced else None}, "skipped_not_implemented": skipped, "errors": errors}
+    conn = db.connect_ro(db_path)
+    try:
+        row = conn.execute("SELECT status FROM run_analysis WHERE run_id = ?", (run_id,)).fetchone()
+    finally:
+        conn.close()
+    return {"run_id": run_id, "status": status, "run_analysis": row["status"] if row else None, "requisitions": req_count, "insights_stored": stored, "models": chosen, "tracing": {"enabled": traced, "mode": trace_mode if traced else None}, "skipped_not_implemented": skipped, "errors": errors}

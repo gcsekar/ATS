@@ -2,6 +2,7 @@ process.env.DB_PATH = ':memory:';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 const { server } = await import('./server.js');
+const { usHolidays: interviewersHolidays } = await import('./interviewers.js');
 
 let base;
 test.before(() => new Promise((r) => server.listen(0, () => { base = `http://localhost:${server.address().port}`; r(); })));
@@ -502,7 +503,7 @@ test('KAN-29: LLM pricing CRUD and per-agent model configuration', async () => {
   await call(`/api/llm-pricing/${haiku.id}`, 'PUT', { ...haiku, default_tier: 'small' }); // restore
 
   const cfg = await (await call('/api/agent-config')).json();
-  assert.deepEqual(cfg.agents.map((a) => a.agent), ['offer_insights', 'panel_load', 'pipeline_health', 'rejection_pattern', 'sourcing']);
+  assert.deepEqual(cfg.agents.map((a) => a.agent), ['orchestrator', 'offer_insights', 'panel_load', 'pipeline_health', 'rejection_pattern', 'sourcing']);
   assert.ok(cfg.agents.every((a) => a.execution_model_id === null && a.description));
   const set = await call('/api/agent-config/sourcing', 'PUT', { execution_model_id: made.id, validation_model_id: sonnet.id });
   assert.equal(set.status, 200);
@@ -641,4 +642,513 @@ test('KAN-34: every built agent has a versioned prompt; the base follows prompt.
   assert.deepEqual(after.map((p) => [p.name, p.is_default]), [['Base prompt', false], ['Brief', true]]);
   assert.equal(after[1].prompt, 'Be brief.');
   await call(`/api/agent-config/offer_insights/prompts/${copy.id}`, 'DELETE');
+});
+
+test('KAN-35: the orchestrator is configured like an agent, and run-level analysis consolidates insights with the judge verdicts', async () => {
+  const { db } = await import('./db.js');
+  // Agent Configuration: an Orchestrator line with a validation (judge) LLM and versioned prompts
+  const cfg = await (await call('/api/agent-config')).json();
+  const orch = cfg.agents.find((a) => a.agent === 'orchestrator');
+  assert.equal(orch.kind, 'orchestrator');
+  assert.equal(cfg.agents.find((a) => a.agent === 'sourcing').kind, 'agent');
+  const model = cfg.models[0];
+  const saved = await (await call('/api/agent-config/orchestrator', 'PUT', { execution_model_id: model.id, validation_model_id: model.id })).json();
+  assert.deepEqual([saved.execution_model_id, saved.validation_model_id], [null, model.id]); // only the validation LLM applies
+  const prompts = await (await call('/api/agent-config/orchestrator/prompts')).json();
+  assert.ok(prompts[0].is_base && prompts[0].is_default && /Orchestrator judge/.test(prompts[0].prompt));
+
+  // a run with two agents' insights, one judged
+  assert.equal((await call('/api/dashboard/runs/latest')).status, 404); // no runs yet
+  db.prepare("INSERT INTO agent_runs (run_id, started_at, finished_at, status, tiers, requisition_count) VALUES ('run-A', '2026-12-05T01:00:00Z', '2026-12-05T01:01:00Z', 'completed', '{}', 1)").run();
+  const ins = db.prepare("INSERT INTO agent_insights (run_id, agent, recommendation, evidence, confidence, cost_of_insight, alternative, extensions) VALUES ('run-A', ?, ?, '[]', ?, ?, '{}', ?)");
+  const a = ins.run('sourcing', 'Fix the JD.', 0.8, JSON.stringify({ usd_estimate: 0.01, latency_ms: 5 }), JSON.stringify({ req_id: 'REQ-0001', validation: { supported: true, issues: [], model: 'm', usd_estimate: 0.001 } })).lastInsertRowid;
+  const b = ins.run('rejection_pattern', 'Source elsewhere.', 0.5, JSON.stringify({ usd_estimate: 0.02 }), JSON.stringify({ req_id: 'REQ-0001', validation: { supported: false, issues: ['x', 'y'] } })).lastInsertRowid;
+  const analysis = { overall_trust: 'Medium', overall_summary: 'One insight is weak.', cross_agent_issues: ['The agents disagree about channels.'], top_actions: ['Fix the JD.'],
+    insights: [{ insight_id: Number(a), actionable: true, actionable_reason: 'Names the JD.', grounded: true, grounded_reason: 'ok', unsupported_claims: [] },
+      { insight_id: Number(b), actionable: false, actionable_reason: 'Vague.', grounded: false, grounded_reason: 'No evidence.', unsupported_claims: ['60% delayed'] }],
+    unjudged_insight_ids: [], agents: [{ agent: 'sourcing', summary: 'Reliable.', concerns: [] }],
+    rates: { overall: { judged: 2, actionable_pct: 50, grounded_pct: 50, claims_free_pct: 50, unsupported_claims: 1, fully_sound_pct: 50 }, by_agent: { sourcing: { judged: 1, actionable_pct: 100, grounded_pct: 100, claims_free_pct: 100, unsupported_claims: 0, fully_sound_pct: 100 }, rejection_pattern: { judged: 1, actionable_pct: 0, grounded_pct: 0, claims_free_pct: 0, unsupported_claims: 1, fully_sound_pct: 0 } } },
+    cost: { usd_estimate: 0.005 } };
+  db.prepare("INSERT INTO run_analysis (run_id, status, model, analysis) VALUES ('run-A', 'complete', 'judge-1', ?)").run(JSON.stringify(analysis));
+
+  const v = await (await call('/api/dashboard/runs/latest')).json();
+  assert.equal(v.run.run_id, 'run-A');
+  assert.deepEqual([v.judgment.trust.level, v.judgment.status, v.judgment.model], ['Medium', 'complete', 'judge-1']);
+  assert.deepEqual([v.totals.insights, v.totals.agents, v.totals.requisitions], [2, 2, 1]);
+  assert.equal(v.totals.rates.fully_sound_pct, 50);
+  assert.equal(v.totals.own_check_supported_pct, 50); // the agents' own validators: one of two
+  assert.equal(v.totals.cost_usd, 0.036); // 0.01 + 0.001 + 0.02 + 0.005
+  const weak = v.insights.find((i) => i.agent === 'rejection_pattern');
+  assert.deepEqual([weak.judgment.actionable, weak.judgment.grounded, weak.judgment.unsupported_claims], [false, false, ['60% delayed']]);
+  assert.equal(weak.agent_check.supported, false);
+  assert.equal(v.agents.find((x) => x.agent === 'sourcing').rates.actionable_pct, 100);
+  assert.deepEqual(v.cross_agent_issues, ['The agents disagree about channels.']);
+  assert.equal(v.trend.length, 1);
+  assert.equal((await (await call('/api/dashboard/runs')).json())[0].trust, 'Medium');
+
+  // a run made before judgment existed still shows the agents' own checks
+  db.prepare("INSERT INTO agent_runs (run_id, started_at, status, tiers) VALUES ('run-old', '2026-12-01T00:00:00Z', 'completed', '{}')").run();
+  const old = await (await call('/api/dashboard/runs/run-old')).json();
+  assert.equal(old.judgment.trust.level, 'Not judged');
+  assert.ok(old.gaps.some((g) => /before run-level judgment/.test(g)));
+  assert.equal((await call('/api/dashboard/runs/nope')).status, 404);
+});
+
+test('reject reason codes: table, API, stage filtering, coding of notes, and a code chosen when rejecting', async () => {
+  const { db } = await import('./db.js');
+  const all = await (await call('/api/reject-reasons')).json();
+  assert.equal(all.reasons.length, 22);
+  assert.ok(all.groups.includes('Offer'));
+  const codes = (r) => r.reasons.map((x) => x.code);
+  assert.deepEqual(codes(await (await call('/api/reject-reasons?stage=Offer%20Extended')).json()).filter((c) => !c.startsWith('OFR-')), ['OTH-OTHER']);
+  assert.ok(codes(await (await call('/api/reject-reasons?stage=Leadership%20%2F%20Soft%20skills')).json()).includes('SOFT-COLLAB'));
+  assert.ok(!codes(await (await call('/api/reject-reasons?stage=Core%20Skill%20Interview%20%5BL1%5D')).json()).includes('OFR-COMP'));
+
+  // management: add, edit, switch off; bad input is rejected
+  assert.equal((await call('/api/reject-reasons', 'POST', { code: 'bad', label: 'x', group: 'Technical' })).status, 400);
+  assert.equal((await call('/api/reject-reasons', 'POST', { code: 'TECH-DEPTH', label: 'dup', group: 'Technical' })).status, 400);
+  assert.equal((await call('/api/reject-reasons', 'POST', { code: 'CAND-WITHDREW', label: 'Candidate withdrew', group: 'Nope' })).status, 400);
+  assert.equal((await call('/api/reject-reasons', 'POST', { code: 'CAND-WITHDREW', label: 'Candidate withdrew', group: 'Other', pattern: '(' })).status, 400);
+  const made = await call('/api/reject-reasons', 'POST', { code: 'cand-withdrew', label: 'Candidate withdrew', group: 'Other', pattern: 'withdrew|withdrawn' });
+  assert.equal(made.status, 201);
+  assert.equal((await made.json()).code, 'CAND-WITHDREW');
+  assert.equal((await (await call('/api/reject-reasons/CAND-WITHDREW', 'PUT', { label: 'Candidate withdrew from the process' })).json()).label, 'Candidate withdrew from the process');
+  assert.equal((await call('/api/reject-reasons/NOPE', 'PUT', { label: 'x' })).status, 404);
+
+  // rejecting records the chosen code; without one the note is coded by the patterns; an inactive or unknown code is refused
+  await call('/api/sla-targets', 'PUT', { steps: [{ name: 'Screen', sla_days: 3, substeps: [{ name: 'Phone', sla_days: 1 }] }, { name: 'Onsite', sla_days: 7 }] });
+  const r = await (await call('/api/requisitions', 'POST', valid)).json();
+  const mk = async () => (await call('/api/candidates', 'POST', { req_id: r.req_id, source_channel: 'Dice', name: 'Rea Son', skill_desc: 'x' })).json();
+  const c1 = await mk();
+  const id1 = c1.candidate_id;
+  assert.equal((await call(`/api/candidates/${id1}/reject`, 'POST', { feedback: 'weak', reason_cd: 'NOPE-CODE' })).status, 400);
+  const done = await (await call(`/api/candidates/${id1}/reject`, 'POST', { feedback: 'Weak system design again', reason_cd: 'TECH-CODE' })).json();
+  assert.deepEqual([done.rejection.reason_cd, done.rejection.reason_label], ['TECH-CODE', 'Poor code quality or limited core concepts in the coding exercise']);
+  const c2 = await mk();
+  const id2 = c2.candidate_id;
+  const auto = await (await call(`/api/candidates/${id2}/reject`, 'POST', { feedback: 'Candidate struggled with system design questions' })).json();
+  assert.equal(auto.rejection.reason_cd, 'TECH-DESIGN');
+  await call('/api/reject-reasons/CAND-WITHDREW', 'PUT', { is_active: false });
+  const c3 = await mk();
+  const id3 = c3.candidate_id;
+  assert.equal((await call(`/api/candidates/${id3}/reject`, 'POST', { feedback: 'x', reason_cd: 'CAND-WITHDREW' })).status, 400);
+});
+
+test('reject reason screen support: usage counts, uncoded count, recode and reordering', async () => {
+  const { db } = await import('./db.js');
+  const list = async () => (await call('/api/reject-reasons?all=1')).json();
+  await call('/api/reject-reasons/recode', 'POST'); // earlier tests insert rejections without a code; start from a coded state
+  const before = await list();
+  assert.ok(before.reasons.every((r) => Number.isInteger(r.uses) && r.uses >= 0)); // generated history in earlier tests is random, so no code is assumed unused
+  const uncodedBefore = before.uncoded;
+  // a rejection whose note matches nothing is uncoded until a pattern for it exists
+  const rq = await (await call('/api/requisitions', 'POST', valid)).json();
+  const cid = db.prepare("INSERT INTO candidates (req_id, source_channel, name, skill_desc) VALUES (?, 'Dice', 'Zed', 'x')").run(Number(rq.req_id.slice(4))).lastInsertRowid;
+  db.prepare("INSERT INTO rejections (candidate_id, stage, reason_code) VALUES (?, 'Screen', 'Candidate ghosted us after the call')").run(cid);
+  assert.equal((await list()).uncoded, uncodedBefore + 1);
+  assert.equal((await (await call('/api/reject-reasons/recode', 'POST')).json()).coded, 0);
+  await call('/api/reject-reasons', 'POST', { code: 'CAND-GHOST', label: 'Candidate stopped responding', group: 'Other', pattern: 'ghost' });
+  const re = await (await call('/api/reject-reasons/recode', 'POST')).json();
+  assert.deepEqual([re.coded, re.uncoded], [1, uncodedBefore]);
+  assert.equal((await list()).reasons.find((r) => r.code === 'CAND-GHOST').uses, 1);
+
+  // order is the matching order: move a code up and down; the ends stay put; a bad direction is refused
+  const order = async () => (await list()).reasons.map((r) => r.code);
+  const o1 = await order();
+  const moved = await (await call('/api/reject-reasons/OFR-COMP/move', 'POST', { direction: 'up' })).json();
+  const o2 = moved.reasons.map((r) => r.code);
+  assert.deepEqual([o2[o1.indexOf('OFR-COMP') - 1], o2[o1.indexOf('OFR-COMP')]], ['OFR-COMP', o1[o1.indexOf('OFR-COMP') - 1]]);
+  await call('/api/reject-reasons/OFR-COMP/move', 'POST', { direction: 'down' });
+  assert.deepEqual(await order(), o1);
+  await call(`/api/reject-reasons/${o1[0]}/move`, 'POST', { direction: 'up' });
+  assert.deepEqual(await order(), o1);
+  assert.equal((await call('/api/reject-reasons/OFR-COMP/move', 'POST', { direction: 'sideways' })).status, 400);
+  assert.equal((await call('/api/reject-reasons/NOPE/move', 'POST', { direction: 'up' })).status, 404);
+});
+
+test('Run Analysis: every run is listed; a run can be named with notes and deleted with everything it produced', async () => {
+  const { db } = await import('./db.js');
+  const ins = db.prepare("INSERT INTO agent_runs (run_id, started_at, status, tiers) VALUES (?, ?, ?, '{}')");
+  for (let i = 1; i <= 8; i++) ins.run(`pick-${i}`, `2027-01-0${i}T00:00:00Z`, 'completed');
+  ins.run('still-going', '2027-02-01T00:00:00Z', 'running');
+  const latest = await (await call('/api/dashboard/runs/pick-8')).json();
+  const ids = latest.runs.map((r) => r.run_id);
+  assert.ok(ids.length >= 9 && ['pick-1', 'pick-8', 'still-going'].every((x) => ids.includes(x))); // all of them, not only the latest few
+  assert.equal(ids[0], 'still-going'); // newest first
+
+  // name and notes
+  const named = await (await call('/api/dashboard/runs/pick-3', 'PATCH', { name: '  After JD fix  ', notes: 'Rewrote the JD for REQ-0007 before this run.' })).json();
+  assert.deepEqual([named.name, named.notes], ['After JD fix', 'Rewrote the JD for REQ-0007 before this run.']);
+  const again = await (await call('/api/dashboard/runs/pick-3')).json();
+  assert.deepEqual([again.run.name, again.run.notes], ['After JD fix', 'Rewrote the JD for REQ-0007 before this run.']);
+  assert.equal(again.runs.find((r) => r.run_id === 'pick-3').name, 'After JD fix');
+  assert.equal((await (await call('/api/dashboard/runs/pick-3', 'PATCH', { name: '' })).json()).name, null); // empty clears the name only
+  assert.equal((await (await call('/api/dashboard/runs/pick-3')).json()).run.notes, 'Rewrote the JD for REQ-0007 before this run.');
+  assert.equal((await call('/api/dashboard/runs/pick-3', 'PATCH', { name: 'x'.repeat(81) })).status, 400);
+  assert.equal((await call('/api/dashboard/runs/pick-3', 'PATCH', {})).status, 400);
+  assert.equal((await call('/api/dashboard/runs/nope', 'PATCH', { name: 'x' })).status, 404);
+
+  // delete: the run, its insights, judgment and snapshots go; a running run is refused; unknown is 404
+  db.prepare("INSERT INTO agent_insights (run_id, agent, recommendation, evidence, confidence, cost_of_insight, alternative, extensions) VALUES ('pick-4', 'sourcing', 'r', '[]', 0.5, '{}', '{}', '{}')").run();
+  db.prepare("INSERT INTO run_analysis (run_id, status) VALUES ('pick-4', 'skipped')").run();
+  db.prepare("INSERT INTO dashboard_snapshots (req_id, run_id, stage, candidates) VALUES (1, 'pick-4', 'S', 1)").run();
+  assert.equal((await call('/api/dashboard/runs/still-going', 'DELETE')).status, 400);
+  assert.equal((await call('/api/dashboard/runs/pick-4', 'DELETE')).status, 204);
+  const count = (t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE run_id = 'pick-4'`).get().n;
+  assert.deepEqual(['agent_runs', 'agent_insights', 'run_analysis', 'dashboard_snapshots'].map(count), [0, 0, 0, 0]);
+  assert.equal((await call('/api/dashboard/runs/pick-4')).status, 404);
+  assert.equal((await call('/api/dashboard/runs/pick-4', 'DELETE')).status, 404);
+  assert.ok(!(await (await call('/api/dashboard/runs')).json()).some((r) => r.run_id === 'pick-4'));
+});
+
+test('KAN-36: run summary lists every run newest first with LLMs, cost, status, name and notes', async () => {
+  const { db } = await import('./db.js');
+  const tiers = JSON.stringify({ sourcing: { execution: 'gpt-6-luna', validation: 'claude-haiku-5-5', source: 'config' }, rejection_pattern: { execution: 'gpt-6.1-terra', validation: null, source: 'tier' },
+    orchestrator: { execution: null, validation: 'claude-sonnet-5-5', source: 'tier' } });
+  db.prepare("INSERT INTO agent_runs (run_id, started_at, finished_at, status, tiers, requisition_count, name, notes) VALUES ('sum-new', '2028-01-02T10:00:00Z', '2028-01-02T10:01:00Z', 'partial', ?, 2, 'After JD fix', 'Rewrote the JD.')").run(tiers);
+  db.prepare("INSERT INTO agent_runs (run_id, started_at, status, tiers) VALUES ('sum-old', '2028-01-01T10:00:00Z', 'completed', '{}')").run();
+  const ins = db.prepare("INSERT INTO agent_insights (run_id, agent, recommendation, evidence, confidence, cost_of_insight, alternative, extensions) VALUES ('sum-new', ?, 'r', '[]', 0.5, ?, '{}', ?)");
+  ins.run('sourcing', JSON.stringify({ usd_estimate: 0.01 }), JSON.stringify({ validation: { supported: true, issues: [], usd_estimate: 0.002 } }));
+  ins.run('rejection_pattern', JSON.stringify({ usd_estimate: 0.02 }), JSON.stringify({ validation: { supported: false, issues: ['x'] } }));
+  ins.run('offer_insights', JSON.stringify({ usd_estimate: 0 }), JSON.stringify({ validation: { error: 'check could not run' } })); // a check that did not run is not counted
+  db.prepare("INSERT INTO run_analysis (run_id, status, analysis) VALUES ('sum-new', 'complete', ?)").run(JSON.stringify({ cost: { usd_estimate: 0.005 }, rates: { overall: { judged: 3, actionable_pct: 66.7, grounded_pct: 33.3 } } }));
+
+  const rows = await (await call('/api/dashboard/runs/summary')).json();
+  const ids = rows.map((r) => r.run_id);
+  assert.ok(ids.indexOf('sum-new') < ids.indexOf('sum-old')); // newest first
+  const n = rows.find((r) => r.run_id === 'sum-new');
+  assert.deepEqual([n.name, n.notes, n.status, n.status_label, n.requisitions, n.insights], ['After JD fix', 'Rewrote the JD.', 'partial', 'Partial', 2, 3]);
+  assert.deepEqual([n.actionable_pct, n.grounded_pct, n.judged, n.agent_checks_pct, n.agent_checks_n], [66.7, 33.3, 3, 50, 2]); // own checks: 1 of the 2 that ran
+  assert.equal(n.cost_usd, 0.037); // 0.01 + 0.002 + 0.02 + 0.005 (judge)
+  assert.deepEqual(n.llms, [
+    { agent: 'rejection_pattern', kind: 'agent', execution: 'gpt-6.1-terra', validation: null },
+    { agent: 'sourcing', kind: 'agent', execution: 'gpt-6-luna', validation: 'claude-haiku-5-5' },
+    { agent: 'orchestrator', kind: 'judge', execution: null, validation: 'claude-sonnet-5-5' }]); // agents A-Z, the judge last
+  const o = rows.find((r) => r.run_id === 'sum-old');
+  assert.deepEqual([o.llms, o.cost_usd, o.status_label, o.actionable_pct, o.grounded_pct, o.agent_checks_pct], [[], null, 'Complete', null, null, null]); // an old run: no LLM record, nothing priced
+});
+
+test('KAN-38: US holidays (with observed dates)', async () => {
+  const names = (year) => Object.fromEntries((interviewersHolidays(year)).map((h) => [h.date, h.name]));
+  const y2026 = names(2026);
+  assert.equal(Object.keys(y2026).length, 11);
+  assert.deepEqual([y2026['2026-01-01'], y2026['2026-01-19'], y2026['2026-02-16'], y2026['2026-05-25']], ["New Year's Day", 'Martin Luther King Jr. Day', "Presidents' Day", 'Memorial Day']);
+  assert.deepEqual([y2026['2026-06-19'], y2026['2026-09-07'], y2026['2026-10-12'], y2026['2026-11-26'], y2026['2026-12-25']], ['Juneteenth', 'Labor Day', 'Columbus Day', 'Thanksgiving Day', 'Christmas Day']);
+  assert.equal(y2026['2026-07-03'], 'Independence Day (observed)'); // July 4, 2026 is a Saturday
+  assert.equal(y2026['2026-11-11'], 'Veterans Day');
+  assert.equal(names(2027)['2027-12-24'], 'Christmas Day (observed)'); // Dec 25, 2027 is a Saturday
+  assert.equal(names(2027)['2027-12-31'], "New Year's Day (observed)"); // Jan 1, 2028 is a Saturday
+  const api = await (await call('/api/us-holidays?year=2026')).json();
+  assert.equal(api.holidays.length, 11);
+});
+
+test('KAN-38: interviewers CRUD, search and type filter', async () => {
+  assert.equal((await call('/api/interviewers', 'POST', { name: '', interview_type: 'Nope' })).status, 400);
+  const made = await call('/api/interviewers', 'POST', { name: '  Dana Whitfield ', interview_type: 'Engineering' });
+  assert.equal(made.status, 201);
+  const dana = await made.json();
+  assert.match(dana.interviewer_id, /^INT-\d{4}$/);
+  assert.equal(dana.name, 'Dana Whitfield');
+  const sam = await (await call('/api/interviewers', 'POST', { name: 'Sam Ortiz', interview_type: 'Non-Engineering' })).json();
+  assert.notEqual(dana.interviewer_id, sam.interviewer_id); // ids are generated
+
+  const ids = async (qs) => (await (await call(`/api/interviewers${qs}`)).json()).map((i) => i.interviewer_id);
+  assert.deepEqual((await ids('?type=Non-Engineering')).includes(sam.interviewer_id) && !(await ids('?type=Non-Engineering')).includes(dana.interviewer_id), true);
+  assert.ok((await ids('?q=whitf')).includes(dana.interviewer_id));        // by name
+  assert.deepEqual(await ids(`?q=${sam.interviewer_id}`), [sam.interviewer_id]); // by id
+  assert.equal((await (await call(`/api/interviewers/${dana.interviewer_id}`, 'PUT', { interview_type: 'Non-Engineering' })).json()).interview_type, 'Non-Engineering');
+  assert.equal((await call(`/api/interviewers/${dana.interviewer_id}`, 'PUT', { name: '' })).status, 400);
+  assert.equal((await call('/api/interviewers/INT-9999')).status, 404);
+  assert.equal((await call(`/api/interviewers/${sam.interviewer_id}`, 'DELETE')).status, 204);
+  assert.equal((await call(`/api/interviewers/${sam.interviewer_id}`, 'DELETE')).status, 404);
+});
+
+test('KAN-38: unavailability windows and the weekend / holiday rules', async () => {
+  const lee = await (await call('/api/interviewers', 'POST', { name: 'Lee Park', interview_type: 'Engineering' })).json();
+  const base = `/api/interviewers/${lee.interviewer_id}/availability`;
+  // validation
+  assert.equal((await call(base, 'POST', { unavailable_from: 'soon', unavailable_to: '2026-12-22T17:00' })).status, 400);
+  assert.equal((await call(base, 'POST', { unavailable_from: '2026-12-22T17:00', unavailable_to: '2026-12-22T09:00' })).status, 400); // ends before it starts
+  assert.equal((await call(base, 'POST', { unavailable_from: '2026-02-30T09:00', unavailable_to: '2026-03-01T09:00' })).status, 400); // not a real date
+  assert.equal((await call('/api/interviewers/INT-9999/availability', 'POST', { unavailable_from: '2026-12-22T09:00', unavailable_to: '2026-12-22T17:00' })).status, 404);
+
+  const w1 = await (await call(base, 'POST', { unavailable_from: '2026-12-22T09:00', unavailable_to: '2026-12-23T17:00' })).json(); // Tue 9:00 - Wed 17:00
+  assert.deepEqual([w1.unavailable_from, w1.unavailable_to], ['2026-12-22T09:00', '2026-12-23T17:00']);
+  assert.equal((await call(base, 'POST', { unavailable_from: '2026-12-23T12:00', unavailable_to: '2026-12-24T12:00' })).status, 400); // overlaps
+  await call(base, 'POST', { unavailable_from: '2026-12-28T00:00', unavailable_to: '2026-12-31T00:00' }); // Mon - Wed, whole days
+  await call(base, 'POST', { unavailable_from: '2027-01-04T08:00', unavailable_to: '2027-01-04T17:00' }); // Mon 8:00 AM - 5:00 PM: the whole working day
+  await call(base, 'POST', { unavailable_from: '2027-01-05T08:00', unavailable_to: '2027-01-05T16:30' }); // Tue 8:00 AM - 4:30 PM: not quite
+
+  const cal = await (await call(`/api/interviewers/${lee.interviewer_id}/calendar?from=2026-12-19&days=14`)).json();
+  const at = (d) => cal.find((x) => x.date === d);
+  assert.equal(cal.length, 14);
+  assert.equal(at('2026-12-19').status, 'weekend');                      // Saturday
+  assert.equal(at('2026-12-20').status, 'weekend');                      // Sunday
+  assert.equal(at('2026-12-21').status, 'available');                    // Monday
+  assert.equal(at('2026-12-22').status, 'partly');                       // from 9:00
+  assert.equal(at('2026-12-23').status, 'unavailable');                  // until 17:00 covers the whole 8-5 working day
+  assert.equal(at('2026-12-22').windows.length, 1);
+  assert.equal(at('2026-12-24').status, 'available');
+  assert.deepEqual([at('2026-12-25').status, at('2026-12-25').holiday], ['holiday', 'Christmas Day']);
+  assert.equal(at('2026-12-28').status, 'unavailable');                  // covered all day
+  assert.equal(at('2026-12-30').status, 'unavailable');
+  assert.equal(at('2026-12-31').status, 'available');                    // the window ends at 00:00
+  const jan = await (await call(`/api/interviewers/${lee.interviewer_id}/calendar?from=2027-01-04&days=2`)).json();
+  assert.deepEqual(jan.map((d) => d.status), ['unavailable', 'partly']);  // 8:00-17:00 is a full working day; 8:00-16:30 is not
+
+  // an interviewer's availability at a moment: weekends, holidays and windows all say no
+  const { isAvailable } = await import('./interviewers.js');
+  assert.equal(isAvailable(lee.interviewer_id, '2026-12-21T10:00'), true);
+  assert.equal(isAvailable(lee.interviewer_id, '2026-12-22T08:59'), true);
+  assert.equal(isAvailable(lee.interviewer_id, '2026-12-22T09:00'), false);
+  assert.equal(isAvailable(lee.interviewer_id, '2026-12-26T10:00'), false); // Saturday
+  assert.equal(isAvailable(lee.interviewer_id, '2026-12-25T10:00'), false); // Christmas
+
+  // edit and delete a window; deleting the interviewer removes its windows
+  const upd = await (await call(`${base}/${w1.id}`, 'PUT', { unavailable_to: '2026-12-22T17:00' })).json();
+  assert.equal(upd.unavailable_to, '2026-12-22T17:00');
+  assert.equal((await call(`${base}/${w1.id}`, 'PUT', { unavailable_to: '2026-12-22T08:00' })).status, 400);
+  assert.equal((await call(`${base}/${w1.id}`, 'DELETE')).status, 204);
+  assert.equal((await call(`${base}/${w1.id}`, 'DELETE')).status, 404);
+  assert.equal((await (await call(base)).json()).length, 3); // the Dec 28-30 window and the two January ones
+  assert.equal((await call(`/api/interviewers/${lee.interviewer_id}`, 'DELETE')).status, 204);
+  const { db } = await import('./db.js');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM interviewer_unavailability WHERE interviewer_id = ?').get(Number(lee.interviewer_id.slice(4))).n, 0);
+  assert.equal((await call(base)).status, 404);
+});
+
+test('KAN-39: generate a list of interviewers with a count and an Engineering share', async () => {
+  const cfg = await (await call('/api/interviewers/generate')).json();
+  assert.deepEqual(cfg.defaults, { count: 50, engineering_pct: 30 });
+  assert.equal(cfg.max_count, 500);
+  const before = (await (await call('/api/interviewers')).json()).length;
+
+  // defaults: 50 interviewers, 30% Engineering = 15 / 35
+  const res = await call('/api/interviewers/generate', 'POST', {});
+  assert.equal(res.status, 201);
+  const g = await res.json();
+  assert.deepEqual([g.created, g.engineering, g.non_engineering], [50, 15, 35]);
+  assert.equal(g.interviewers.filter((i) => i.interview_type === 'Engineering').length, 15);
+  assert.ok(g.interviewers.every((i) => /^INT-\d{4}$/.test(i.interviewer_id) && i.name.includes(' ')));
+  assert.equal(new Set(g.interviewers.map((i) => i.name.toLowerCase())).size, 50); // no two the same
+  assert.equal((await (await call('/api/interviewers')).json()).length, before + 50);
+
+  // chosen values; the share rounds to whole interviewers; names stay unique against the ones already there
+  const g2 = await (await call('/api/interviewers/generate', 'POST', { count: 7, engineering_pct: 50 })).json();
+  assert.deepEqual([g2.created, g2.engineering, g2.non_engineering], [7, 4, 3]);
+  const all = (await (await call('/api/interviewers')).json()).map((i) => i.name.toLowerCase());
+  assert.equal(new Set(all).size, all.length);
+  assert.equal((await (await call('/api/interviewers/generate', 'POST', { count: 3, engineering_pct: 0 })).json()).engineering, 0);
+  assert.equal((await (await call('/api/interviewers/generate', 'POST', { count: 3, engineering_pct: 100 })).json()).non_engineering, 0);
+
+  // bad input is refused and nothing is created
+  const n = (await (await call('/api/interviewers')).json()).length;
+  for (const bad of [{ count: 0 }, { count: 501 }, { count: 2.5 }, { engineering_pct: -1 }, { engineering_pct: 101 }, { count: '50' }]) assert.equal((await call('/api/interviewers/generate', 'POST', bad)).status, 400);
+  assert.equal((await (await call('/api/interviewers')).json()).length, n);
+});
+
+test('KAN-40: generate availability for all interviewers from PTO days and per-type availability', async () => {
+  const { db } = await import('./db.js');
+  const cfg = await (await call('/api/interviewers/generate-availability')).json();
+  assert.deepEqual(cfg.defaults, { pto_days: 1, engineering_availability_pct: 30, non_engineering_availability_pct: 50, blocked_weekday: null, replace: true });
+  assert.equal(cfg.period_days, 28);
+
+  // a clean slate: only the interviewers made here
+  db.exec('DELETE FROM interviewer_unavailability; DELETE FROM interviewers;');
+  assert.equal((await call('/api/interviewers/generate-availability', 'POST', {})).status, 400); // nobody to generate for
+  await call('/api/interviewers/generate', 'POST', { count: 10, engineering_pct: 50 }); // 5 Engineering, 5 Non-Engineering
+  const from = '2027-03-01'; // a Monday; the four weeks to Mar 28 have no US holidays: 20 working days
+  const windows = () => db.prepare('SELECT w.*, i.interview_type FROM interviewer_unavailability w JOIN interviewers i ON i.id = w.interviewer_id').all();
+
+  // 1 PTO day each, no forced constraint (the defaults are 30% / 50%, so say 100%)
+  const a = await (await call('/api/interviewers/generate-availability', 'POST', { from, engineering_availability_pct: 100, non_engineering_availability_pct: 100 })).json();
+  assert.deepEqual([a.period.from, a.period.to, a.period.working_days, a.interviewers], ['2027-03-01', '2027-03-28', 20, 10]);
+  assert.equal(a.pto_days_assigned, 10);
+  assert.equal(a.forced_days_assigned, 0);
+  const w1 = windows();
+  assert.equal(w1.length, 10);
+  const perPerson = new Map();
+  for (const w of w1) perPerson.set(w.interviewer_id, (perPerson.get(w.interviewer_id) ?? 0) + 1);
+  assert.equal(perPerson.size, 10);
+  for (const w of w1) {
+    assert.ok(w.unavailable_from.endsWith('T00:00') && w.unavailable_to.endsWith('T00:00'));               // all-day
+    assert.ok(w.unavailable_from >= '2027-03-01T00:00' && w.unavailable_to <= '2027-03-29T00:00');          // within the four weeks
+    assert.ok(![0, 6].includes(new Date(`${w.unavailable_from.slice(0, 10)}T00:00:00Z`).getUTCDay()));      // never a weekend
+  }
+
+  // more PTO, and Engineering forced to 60% available: exactly 2 of 5 Engineering are away on every working day
+  const b = await (await call('/api/interviewers/generate-availability', 'POST', { from, pto_days: 0, engineering_availability_pct: 60, non_engineering_availability_pct: 100 })).json();
+  assert.deepEqual([b.windows_replaced, b.pto_days_assigned, b.forced_days_assigned], [10, 0, 40]); // replaced the earlier run; 20 days x 2
+  assert.equal(b.by_type.Engineering.average_availability_pct, 60);
+  assert.equal(b.by_type['Non-Engineering'].average_availability_pct, 100);
+  assert.ok(windows().every((w) => w.interview_type === 'Engineering'));
+  const calendarDay = async (id, day) => (await (await call(`/api/interviewers/INT-${String(id).padStart(4, '0')}/calendar?from=${day}&days=1`)).json())[0].status;
+  const engineers = db.prepare("SELECT id FROM interviewers WHERE interview_type = 'Engineering'").all();
+  for (const day of ['2027-03-01', '2027-03-10', '2027-03-26']) {
+    const away = (await Promise.all(engineers.map((e) => calendarDay(e.id, day)))).filter((s) => s === 'unavailable').length;
+    assert.equal(away, 2);
+  }
+
+  // PTO and the constraint together: PTO days count towards the day's unavailable people, so the constraint still holds
+  const c = await (await call('/api/interviewers/generate-availability', 'POST', { from, pto_days: 2, engineering_availability_pct: 40, non_engineering_availability_pct: 80 })).json();
+  assert.equal(c.by_type.Engineering.average_availability_pct >= 0 && c.by_type.Engineering.average_availability_pct <= 40, true); // 2 PTO days each can push it lower, never higher
+  assert.equal(c.by_type['Non-Engineering'].average_availability_pct <= 80, true);
+
+  // not replacing keeps what is there, and the days that already have an entry are not given again
+  const before = windows().length;
+  const d = await (await call('/api/interviewers/generate-availability', 'POST', { from, pto_days: 1, engineering_availability_pct: 100, non_engineering_availability_pct: 100, replace: false })).json();
+  assert.equal(d.windows_replaced, 0);
+  assert.ok(windows().length > before);
+
+  // the defaults when nothing is chosen: 30% Engineering, 50% Non-Engineering, 1 PTO day, no blocked weekday
+  const e = await (await call('/api/interviewers/generate-availability', 'POST', { from })).json();
+  assert.equal(e.blocked_weekday, null);
+  assert.ok(Math.abs(e.by_type.Engineering.average_availability_pct - 30) <= 2 || e.by_type.Engineering.average_availability_pct < 30); // PTO can only lower it
+  assert.ok(e.by_type['Non-Engineering'].average_availability_pct <= 50);
+
+  // one weekday per week when nobody is available: every Monday here (Mar 1, 8, 15, 22), for everyone
+  const m = await (await call('/api/interviewers/generate-availability', 'POST', { from, pto_days: 0, engineering_availability_pct: 100, non_engineering_availability_pct: 100, blocked_weekday: 'Monday' })).json();
+  assert.deepEqual([m.blocked_weekday, m.blocked_days, m.windows_created, m.pto_days_assigned, m.forced_days_assigned], ['Monday', 4, 40, 0, 0]); // 10 interviewers x 4 Mondays
+  const everyone = db.prepare('SELECT id FROM interviewers').all();
+  for (const day of ['2027-03-01', '2027-03-08', '2027-03-15', '2027-03-22']) {
+    assert.ok((await Promise.all(everyone.map((x) => calendarDay(x.id, day)))).every((st) => st === 'unavailable'), `${day} nobody available`);
+  }
+  assert.ok((await Promise.all(everyone.map((x) => calendarDay(x.id, '2027-03-02')))).every((st) => st === 'available')); // Tuesday is untouched
+  assert.equal(m.by_type.Engineering.average_availability_pct, 80); // 4 of 20 working days at 0%
+  // together with PTO and a constraint, the blocked day is not used up by PTO and the other days still hit the constraint
+  const mp = await (await call('/api/interviewers/generate-availability', 'POST', { from, pto_days: 1, engineering_availability_pct: 60, non_engineering_availability_pct: 100, blocked_weekday: 'Friday' })).json();
+  assert.equal(mp.blocked_days, 4);
+  assert.equal(mp.pto_days_assigned, 10); // each of the 10 still gets a PTO day, on a day that is not already blocked
+
+  // validation
+  for (const bad of [{ blocked_weekday: 'Saturday' }, { blocked_weekday: 'monday' }, { pto_days: -1 }, { pto_days: 21 }, { pto_days: 1.5 }, { engineering_availability_pct: 4 }, { non_engineering_availability_pct: 101 }, { replace: 'yes' }, { from: 'tomorrow' }]) {
+    assert.equal((await call('/api/interviewers/generate-availability', 'POST', bad)).status, 400);
+  }
+  db.exec('DELETE FROM interviewer_unavailability; DELETE FROM interviewers;');
+});
+
+test('delete all interviewers removes them and every availability window', async () => {
+  const { db } = await import('./db.js');
+  const made = await (await call('/api/interviewers', 'POST', { name: 'Pat Doe', interview_type: 'Engineering' })).json();
+  await call(`/api/interviewers/${made.interviewer_id}/availability`, 'POST', { unavailable_from: '2031-03-03T00:00', unavailable_to: '2031-03-04T00:00' });
+  await call('/api/interviewers/generate', 'POST', { count: 5 });
+  const n = (await (await call('/api/interviewers')).json()).length;
+  assert.ok(n >= 6);
+  const res = await call('/api/interviewers', 'DELETE');
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).deleted, n);
+  assert.deepEqual(await (await call('/api/interviewers')).json(), []);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM interviewer_unavailability').get().n, 0);
+  assert.equal((await (await call('/api/interviewers', 'DELETE')).json()).deleted, 0); // nothing left: still fine
+  assert.equal((await call(`/api/interviewers/${made.interviewer_id}`)).status, 404);
+});
+
+test('KAN-41: which interviewer type each step needs', async () => {
+  const { interviewTypeFor: t } = await import('./interviews.js');
+  const E = 'Engineering', N = 'Non-Engineering';
+  // Engineering requisition
+  assert.deepEqual(['Core Skill Interview [L1]', 'Core Skill Interview [L2]'].map((s) => t(E, s)), [E, E]);
+  assert.deepEqual(['Level 1 Screening (TA)', 'Leadership / Soft skills'].map((s) => t(E, s)), [N, N]);
+  // Non-Engineering requisition: from Level 1 Screening (TA) through Leadership / Soft skills
+  assert.deepEqual(['Level 1 Screening (TA)', 'Core Skill Interview [L1]', 'Core Skill Interview [L2]', 'Leadership / Soft skills'].map((s) => t(N, s)), [N, N, N, N]);
+  // no interviewer for the other steps, in either type
+  for (const s of ['Profile Received', 'Offer Extended', 'Offer Accepted [Candidate]', 'Offer Rejected [Candidate]', 'Core L1 Rejection', undefined]) assert.deepEqual([t(E, s), t(N, s)], [null, null]);
+});
+
+test('KAN-41: moving a candidate to an interview step books an available interviewer of the right type', async () => {
+  const { db } = await import('./db.js');
+  db.exec('DELETE FROM interviews; DELETE FROM candidate_comments; DELETE FROM interviewer_unavailability; DELETE FROM interviewers;');
+  await call('/api/sla-targets', 'PUT', { steps: [
+    { name: 'Profile Received', sla_days: 1 }, { name: 'Level 1 Screening (TA)', sla_days: 2, substeps: [{ name: 'TA Screening Rejection', sla_days: 1 }] },
+    { name: 'Core Skill Interview [L1]', sla_days: 3, substeps: [{ name: 'Core L1 Rejection', sla_days: 1 }] }, { name: 'Core Skill Interview [L2]', sla_days: 3 },
+    { name: 'Leadership / Soft skills', sla_days: 1 }, { name: 'Offer Extended', sla_days: 3 }, { name: 'Offer Accepted [Candidate]', sla_days: 5 }] });
+  const mkReq = async (role_family) => (await (await call('/api/requisitions', 'POST', { ...valid, role_family })).json());
+  const mkCand = async (req) => (await (await call('/api/candidates', 'POST', { req_id: req.req_id, source_channel: 'Dice', name: 'Cand Idate', skill_desc: 'x' })).json());
+  const mkInt = async (name, interview_type) => (await (await call('/api/interviewers', 'POST', { name, interview_type })).json());
+  const slot = '&date=2031-03-03&from=10:00&to=11:00'; // a Monday, no holiday
+  const opts = async (c, extra = slot) => (await call(`/api/candidates/${c.candidate_id}/interview-options?x=1${extra}`)).json();
+  const advance = (c, body) => call(`/api/candidates/${c.candidate_id}/advance`, 'POST', { feedback: 'Good call.', ...body });
+
+  const eng = await mkReq('Engineering');
+  const c1 = await mkCand(eng); // at Profile Received; next is Level 1 Screening (TA): Non-Engineering interviewer for an Engineering requisition
+
+  // nobody exists: the candidate cannot move; only comments are saved
+  let o = await opts(c1);
+  assert.deepEqual([o.required, o.interviewer_type, o.interviewers, o.interviewers_of_type], [true, 'Non-Engineering', [], 0]);
+  const blocked = await advance(c1, {});
+  assert.equal(blocked.status, 400);
+  assert.ok((await blocked.json()).details.interviewer_id);
+  assert.equal((await (await call(`/api/candidates/${c1.candidate_id}`)).json()).stage, 'Profile Received');
+  const saved = await call(`/api/candidates/${c1.candidate_id}/comments`, 'POST', { feedback: 'Spoke to the candidate; strong on Go.' });
+  assert.equal(saved.status, 201);
+  const after = await saved.json();
+  assert.deepEqual([after.stage, after.comments.length, after.comments[0].comment, after.comments[0].stage], ['Profile Received', 1, 'Spoke to the candidate; strong on Go.', 'Profile Received']);
+  assert.equal((await call(`/api/candidates/${c1.candidate_id}/comments`, 'POST', { feedback: '  ' })).status, 400);
+
+  const ne1 = await mkInt('Nia Eastman', 'Non-Engineering'), ne2 = await mkInt('Noor Evans', 'Non-Engineering'), e1 = await mkInt('Ellis Wong', 'Engineering');
+  o = await opts(c1);
+  assert.deepEqual(o.interviewers.map((i) => i.interviewer_id), [ne1.interviewer_id, ne2.interviewer_id]); // only Non-Engineering, never the Engineering interviewer
+  assert.equal(o.interviewers_of_type, 2);
+
+  // the slot itself: weekend, holiday and outside working hours leave nobody
+  assert.match((await opts(c1, '&date=2031-03-01&from=10:00&to=11:00')).problem, /weekend/);
+  assert.deepEqual((await opts(c1, '&date=2031-03-01&from=10:00&to=11:00')).interviewers, []);
+  assert.match((await opts(c1, '&date=2031-12-25&from=10:00&to=11:00')).problem, /Christmas/);
+  assert.match((await opts(c1, '&date=2031-03-03&from=07:30&to=08:30')).problem, /8:00 AM and 5:00 PM/);
+  assert.match((await opts(c1, '&date=2031-03-03&from=11:00&to=10:00')).problem, /end after/);
+
+  // the wrong type, a missing choice, and a bad slot are refused; nothing changes
+  const body = { interview_date: '2031-03-03', interview_from: '10:00', interview_to: '11:00' };
+  assert.match((await (await advance(c1, { ...body, interviewer_id: e1.interviewer_id })).json()).details.interviewer_id, /needs a Non-Engineering/);
+  assert.equal((await advance(c1, { ...body, interviewer_id: ne1.interviewer_id, interview_date: '2031-03-01' })).status, 400);
+  assert.equal((await call(`/api/candidates/${c1.candidate_id}`).then((r) => r.json())).stage, 'Profile Received');
+
+  // a valid choice moves the candidate and books the interview
+  const moved = await (await advance(c1, { ...body, interviewer_id: ne1.interviewer_id })).json();
+  assert.equal(moved.stage, 'Level 1 Screening (TA)');
+  assert.deepEqual([moved.interviews.length, moved.interviews[0].interviewer_name, moved.interviews[0].stage, moved.interviews[0].starts_at, moved.interviews[0].ends_at],
+    [1, 'Nia Eastman', 'Level 1 Screening (TA)', '2031-03-03T10:00', '2031-03-03T11:00']);
+  assert.equal(moved.comments.length, 1); // the comments saved earlier are still there
+
+  // that interviewer is now booked for the slot: other candidates cannot pick them, and overlapping slots exclude them too
+  const c2 = await mkCand(eng);
+  assert.deepEqual((await opts(c2)).interviewers.map((i) => i.interviewer_id), [ne2.interviewer_id]);
+  assert.deepEqual((await opts(c2, '&date=2031-03-03&from=10:30&to=11:30')).interviewers.map((i) => i.interviewer_id), [ne2.interviewer_id]);
+  assert.equal((await opts(c2, '&date=2031-03-03&from=11:00&to=12:00')).interviewers.length, 2); // back-to-back is fine
+  assert.match((await (await advance(c2, { ...body, interviewer_id: ne1.interviewer_id })).json()).details.interviewer_id, /not available/);
+
+  // an unavailability window removes an interviewer from the list; none left means the candidate cannot move
+  await call(`/api/interviewers/${ne2.interviewer_id}/availability`, 'POST', { unavailable_from: '2031-03-03T00:00', unavailable_to: '2031-03-04T00:00' });
+  assert.deepEqual((await opts(c2)).interviewers, []);
+  assert.equal((await advance(c2, { ...body, interviewer_id: ne2.interviewer_id })).status, 400);
+  assert.equal((await call(`/api/candidates/${c2.candidate_id}`).then((r) => r.json())).stage, 'Profile Received');
+
+  // Engineering requisition: Core Skill Interview needs an Engineering interviewer
+  const c3 = await mkCand(eng);
+  await advance(c3, { ...body, interview_date: '2031-03-04', interviewer_id: ne2.interviewer_id }); // to Level 1 Screening (TA)
+  o = await opts(c3, '&date=2031-03-05&from=09:00&to=10:00');
+  assert.deepEqual([o.interviewer_type, o.interviewers.map((i) => i.interviewer_id)], ['Engineering', [e1.interviewer_id]]);
+  const atCore = await (await advance(c3, { interview_date: '2031-03-05', interview_from: '09:00', interview_to: '10:00', interviewer_id: e1.interviewer_id })).json();
+  assert.equal(atCore.stage, 'Core Skill Interview [L1]');
+
+  // Non-Engineering requisition: Non-Engineering interviewers all the way from the screening to the leadership step
+  const non = await mkReq('Non-Engineering');
+  const c4 = await mkCand(non);
+  await advance(c4, { interview_date: '2031-03-06', interview_from: '10:00', interview_to: '11:00', interviewer_id: ne1.interviewer_id });
+  o = await opts(c4, '&date=2031-03-07&from=10:00&to=11:00'); // the next step is Core Skill Interview [L1]
+  assert.deepEqual([o.stage, o.required, o.interviewer_type], ['Core Skill Interview [L1]', true, 'Non-Engineering']);
+
+  // steps with no interviewer: Offer Extended, and rejecting, never ask for one
+  const c5 = await mkCand(eng);
+  for (const [iv, d] of [[ne2.interviewer_id, '2031-03-10'], [e1.interviewer_id, '2031-03-11'], [e1.interviewer_id, '2031-03-12'], [ne1.interviewer_id, '2031-03-13']]) {
+    const r = await advance(c5, { interview_date: d, interview_from: '13:00', interview_to: '14:00', interviewer_id: iv });
+    assert.equal(r.status, 200, `moving ${d}`);
+  }
+  assert.equal((await (await call(`/api/candidates/${c5.candidate_id}`)).json()).stage, 'Leadership / Soft skills');
+  o = await opts(c5, '');
+  assert.deepEqual([o.stage, o.required, o.interviewers], ['Offer Extended', false, []]);
+  assert.equal((await advance(c5, {})).status, 200); // Offer Extended: no interviewer needed
+  const c6 = await mkCand(eng);
+  assert.equal((await call(`/api/candidates/${c6.candidate_id}/reject`, 'POST', { feedback: 'Not a fit.', reason_cd: 'TECH-DEPTH' })).status, 200); // rejecting needs none
+  assert.equal((await call('/api/candidates/CAND-9999/interview-options')).status, 404);
 });

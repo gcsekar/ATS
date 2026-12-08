@@ -33,15 +33,6 @@ const menuItems = [
     icon: <path d="M12 1a1 1 0 1 0-2 0v2a3 3 0 0 0 3 3h2a1 1 0 1 0 0-2h-2a1 1 0 0 1-1-1V1ZM1 10a1 1 0 1 0 0 2h2a1 1 0 0 1 1 1v2a1 1 0 1 0 2 0v-2a3 3 0 0 0-3-3H1ZM5 0a1 1 0 0 1 1 1v2a3 3 0 0 1-3 3H1a1 1 0 0 1 0-2h2a1 1 0 0 0 1-1V1a1 1 0 0 1 1-1ZM12 13a1 1 0 0 1 1-1h2a1 1 0 1 0 0-2h-2a3 3 0 0 0-3 3v2a1 1 0 1 0 2 0v-2Z" />,
     items: [{ label: "List by Requisition", to: "/", placeholder: true }],
   },
-  {
-    label: "Interviewers",
-    base: "/interviewers",
-    icon: <path d="M8 8a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM8 10c-3.3 0-6 1.8-6 4v1a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1c0-2.2-2.7-4-6-4Z" />,
-    items: [
-      { label: "List of Interviewers", to: "/", placeholder: true },
-      { label: "Availability", to: "/", placeholder: true },
-    ],
-  },
 ];
 
 // Settings section: same structure as Pages. Sub-menu links are placeholders for now.
@@ -52,7 +43,6 @@ const settingsItems = [
     icon: <path d="M9 6.855A3.502 3.502 0 0 0 8 0a3.5 3.5 0 0 0-1 6.855v1.656L5.534 9.65a3.5 3.5 0 1 0 1.229 1.578L8 10.267l1.238.962a3.5 3.5 0 1 0 1.229-1.578L9 8.511V6.855ZM6.5 3.5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Zm4.803 8.095c.005-.005.01-.01.013-.016l.012-.016a1.5 1.5 0 1 1-.025.032ZM3.5 11c.474 0 .897.22 1.171.563l.013.016.013.017A1.5 1.5 0 1 1 3.5 11Z" />,
     items: [
       { label: "SLA Targets", to: "/settings/sourcing/sla-targets" },
-      { label: "Requisition Status", to: "/", placeholder: true },
       { label: "Sourcing Channels", to: "/settings/sourcing/sourcing-channels" },
     ],
   },
@@ -69,31 +59,24 @@ const settingsItems = [
     label: "Candidate",
     base: "/settings/candidate",
     icon: <path d="M12 1a1 1 0 1 0-2 0v2a3 3 0 0 0 3 3h2a1 1 0 1 0 0-2h-2a1 1 0 0 1-1-1V1ZM1 10a1 1 0 1 0 0 2h2a1 1 0 0 1 1 1v2a1 1 0 1 0 2 0v-2a3 3 0 0 0-3-3H1ZM5 0a1 1 0 0 1 1 1v2a3 3 0 0 1-3 3H1a1 1 0 0 1 0-2h2a1 1 0 0 0 1-1V1a1 1 0 0 1 1-1ZM12 13a1 1 0 0 1 1-1h2a1 1 0 1 0 0-2h-2a3 3 0 0 0-3 3v2a1 1 0 1 0 2 0v-2Z" />,
-    items: [{ label: "Rejection Code & Reasons", to: "/", placeholder: true }],
-  },
-  {
-    label: "Offer",
-    base: "/settings/offer",
-    icon: <path d="M14 0H2a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V2a2 2 0 0 0-2-2ZM8 12.5a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5ZM9 8.5V9a1 1 0 0 1-2 0V7.5a1 1 0 0 1 1-1 .5.5 0 1 0-.5-.5 1 1 0 0 1-2 0 2.5 2.5 0 1 1 3.5 2.3V8.5Z" />,
-    items: [
-      { label: "Compensation Band", to: "/", placeholder: true },
-      { label: "Decline Reasons", to: "/", placeholder: true },
-    ],
+    items: [{ label: "Rejection Code & Reasons", to: "/settings/candidate/rejection-codes" }],
   },
   {
     label: "Interviewers",
     base: "/settings/interviewers",
     icon: <path d="M8 8a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM8 10c-3.3 0-6 1.8-6 4v1a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1c0-2.2-2.7-4-6-4Z" />,
-    items: [{ label: "Availability Settings", to: "/", placeholder: true }],
+    items: [
+      { label: "List of Interviewers", to: "/settings/interviewers/list" },
+      { label: "Availability", to: "/settings/interviewers/availability" },
+    ],
   },
 ];
 
 // Historical Data section: same structure as Pages. Sub-menu links are placeholders for now.
 // Icons are reused from the Settings groups of the same name.
 const historicalItems = [
-  { label: "Sourcing", base: "/history/sourcing", icon: settingsItems[0].icon, items: [{ label: "Requisition History", to: "/history/sourcing/requisition-history" }] },
-  { label: "Candidate", base: "/history/candidate", icon: settingsItems[2].icon, items: [{ label: "Candidate History", to: "/", placeholder: true }] },
-  { label: "Interviewers", base: "/history/interviewers", icon: settingsItems[4].icon, items: [{ label: "Interview History", to: "/", placeholder: true }] },
+  { label: "Sourcing", base: "/history/sourcing", icon: settingsItems.find((g) => g.label === "Sourcing").icon, items: [{ label: "Requisition History", to: "/history/sourcing/requisition-history" }] },
+  { label: "Interviewers", base: "/history/interviewers", icon: settingsItems.find((g) => g.label === "Interviewers").icon, items: [{ label: "Interview History", to: "/", placeholder: true }] },
 ];
 
 const sections = [

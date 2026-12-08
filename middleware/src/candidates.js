@@ -2,6 +2,8 @@ import { db } from './db.js';
 import * as reqs from './requisitions.js';
 import * as sla from './sla.js';
 import * as sourcing from './sourcing.js';
+import * as reasons from './reasons.js';
+import * as interviews from './interviews.js';
 
 const ACTIVE = ['New', 'In-Progress'];
 const badRequest = (message) => Object.assign(new Error(message), { status: 400 });
@@ -98,7 +100,7 @@ export function createGenerated(reqId, items) {
   const insC = db.prepare("INSERT INTO candidates (req_id, source_channel, name, skill_desc, data_quality, data_class, applied_at) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const insE = db.prepare('INSERT INTO stage_events (candidate_id, stage) VALUES (?, ?)');
   const insH = db.prepare('INSERT INTO stage_events (candidate_id, stage, entered_at, exited_at, outcome, feedback, baseline_sla_days, current_sla_days, sla_delay_days) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  const insR = db.prepare('INSERT INTO rejections (candidate_id, stage, reason_code, rejected_at) VALUES (?, ?, ?, ?)');
+  const insR = db.prepare('INSERT INTO rejections (candidate_id, stage, reason_code, reason_cd, rejected_at) VALUES (?, ?, ?, ?, ?)');
   db.exec('BEGIN');
   try {
     const ids = items.map((i) => {
@@ -108,7 +110,7 @@ export function createGenerated(reqId, items) {
           const m = e.exited_at ? sla.metrics(sla.baselineOf(e.stage), e.entered_at, e.exited_at) : {};
           insH.run(cid, e.stage, e.entered_at, e.exited_at ?? null, e.outcome ?? null, e.feedback ?? null, m.baseline_sla_days ?? null, m.current_sla_days ?? null, m.sla_delay_days ?? null);
         }
-        if (i.rejection) insR.run(cid, i.rejection.stage, i.rejection.reason_code, i.rejection.rejected_at);
+        if (i.rejection) insR.run(cid, i.rejection.stage, i.rejection.reason_code, reasons.classify(i.rejection.reason_code), i.rejection.rejected_at);
       } else insE.run(cid, first.name);
       return cid;
     });
@@ -149,8 +151,9 @@ export function detail(candidateId) {
   const history = db.prepare('SELECT stage, entered_at, exited_at, outcome, feedback, baseline_sla_days, current_sla_days, sla_delay_days FROM stage_events WHERE candidate_id = ? ORDER BY id').all(id)
     .map((e) => ({ stage: e.stage, entered_at: e.entered_at, exited_at: e.exited_at, outcome: e.outcome, feedback: e.feedback,
       baseline_sla_days: e.baseline_sla_days, current_sla_days: e.current_sla_days, sla_delay_days: e.sla_delay_days }));
-  const rej = db.prepare('SELECT stage, reason_code, rejected_at FROM rejections WHERE candidate_id = ? ORDER BY id DESC LIMIT 1').get(id);
-  return { ...c, history, rejection: rej ? { stage: rej.stage, reason_code: rej.reason_code, rejected_at: rej.rejected_at } : null };
+  const rej = db.prepare('SELECT stage, reason_code, reason_cd, rejected_at FROM rejections WHERE candidate_id = ? ORDER BY id DESC LIMIT 1').get(id);
+  const comments = db.prepare('SELECT stage, comment, created_at FROM candidate_comments WHERE candidate_id = ? ORDER BY id').all(id);
+  return { ...c, history, interviews: interviews.forCandidate(id), comments, rejection: rej ? { stage: rej.stage, reason_code: rej.reason_code, reason_cd: rej.reason_cd, reason_label: reasons.labelOf(rej.reason_cd), rejected_at: rej.rejected_at } : null };
 }
 
 // Loads an actionable candidate (active, on an active requisition) and validates the feedback.
@@ -184,9 +187,12 @@ export function advance(candidateId, body) {
   if (!t) throw badRequest(`Stage "${p.c.stage}" is no longer part of the SLA targets flow`);
   const next = t.next;
   if (!next) throw badRequest(`"${p.c.stage}" is the final stage; there is no next step`);
+  const roleFamily = reqs.get(p.c.req_id)?.role_family;
 
   db.exec('BEGIN');
   try {
+    // KAN-41: moving to an interview step needs an available interviewer of the right type and a time slot, booked together with the move
+    interviews.book({ candidateId: p.id, roleFamily, stage: next, interviewerId: body?.interviewer_id, date: body?.interview_date, from: body?.interview_from, to: body?.interview_to });
     closeStage(p.id, 'Approved', p.feedback);
     db.prepare('INSERT INTO stage_events (candidate_id, stage) VALUES (?, ?)').run(p.id, next);
     db.exec('COMMIT');
@@ -197,14 +203,32 @@ export function advance(candidateId, body) {
   return detail(p.id);
 }
 
+// Who can interview the candidate at the next step, for a slot ({ date, from, to }); also says whether an interviewer is needed at all.
+export function interviewOptions(candidateId, slot = {}) {
+  const id = parseCandId(candidateId);
+  const c = id === null ? null : get(id);
+  if (!c) return null;
+  const next = targets(c.stage)?.next ?? null;
+  return { stage: c.stage, ...interviews.options({ roleFamily: reqs.get(c.req_id)?.role_family, stage: next, date: slot.date, from: slot.from, to: slot.to }), from_stage: c.stage };
+}
+
+// Saves interview comments on the candidate without moving them (used when no interviewer is available, so the candidate cannot move on yet).
+export function saveComments(candidateId, body) {
+  const p = prepareAction(candidateId, body);
+  if (!p) return null;
+  db.prepare('INSERT INTO candidate_comments (candidate_id, stage, comment) VALUES (?, ?, ?)').run(p.id, p.c.stage, p.feedback);
+  return detail(p.id);
+}
+
 // Closes the current stage as Rejected and records the rejection with the feedback as its reason.
 export function reject(candidateId, body) {
   const p = prepareAction(candidateId, body);
   if (!p) return null;
+  const reasonCd = reasons.resolve(body?.reason_cd, p.feedback); // the chosen reject reason code, else the one the feedback matches
   db.exec('BEGIN');
   try {
     closeStage(p.id, 'Rejected', p.feedback);
-    db.prepare('INSERT INTO rejections (candidate_id, stage, reason_code) VALUES (?, ?, ?)').run(p.id, p.c.stage, p.feedback);
+    db.prepare('INSERT INTO rejections (candidate_id, stage, reason_code, reason_cd) VALUES (?, ?, ?, ?)').run(p.id, p.c.stage, p.feedback, reasonCd);
     // Show the candidate in the stage's rejection step; the process ends there (no SLA).
     const rejStep = targets(p.c.stage)?.substeps[0];
     if (rejStep) db.prepare("INSERT INTO stage_events (candidate_id, stage, exited_at, outcome) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'Rejected')").run(p.id, rejStep);

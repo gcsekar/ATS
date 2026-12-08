@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Starts the middleware (API, default port 3001) and the web app (Vite, default port 5173).
+# If a port is already in use, whatever is listening on it is stopped first, then the service is started again.
+#
+#   ./start.sh          start both (Ctrl+C stops both)
+#   ./start.sh stop     stop whatever is listening on the two ports
+#   ./start.sh restart  same as ./start.sh
+#
+# Ports can be changed:  MIDDLEWARE_PORT=3101 WEB_PORT=5200 ./start.sh
+# Logs go to .logs/middleware.log and .logs/web-app.log
+
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MIDDLEWARE_PORT="${MIDDLEWARE_PORT:-3001}"
+WEB_PORT="${WEB_PORT:-5173}"
+LOG_DIR="$ROOT/.logs"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# PIDs listening on a TCP port (empty when the port is free)
+listeners() { lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | sort -u; }
+
+# Stops whatever listens on a port: asks nicely (TERM), then forces (KILL) if it is still there.
+free_port() {
+  local port="$1" label="$2" pids pid
+  pids="$(listeners "$port")"
+  [ -z "$pids" ] && return 0
+  for pid in $pids; do
+    say "Port $port ($label) is in use by PID $pid ($(ps -o command= -p "$pid" 2>/dev/null | cut -c1-80)); stopping it"
+    kill "$pid" 2>/dev/null || true
+  done
+  local waited=0
+  while [ -n "$(listeners "$port")" ] && [ "$waited" -lt 10 ]; do sleep 0.5; waited=$((waited + 1)); done
+  pids="$(listeners "$port")"
+  if [ -n "$pids" ]; then
+    for pid in $pids; do say "PID $pid did not stop; forcing it"; kill -9 "$pid" 2>/dev/null || true; done
+    sleep 0.5
+  fi
+  [ -z "$(listeners "$port")" ] || die "could not free port $port"
+}
+
+# Waits until something listens on the port (or the process we started has died)
+wait_for_port() {
+  local port="$1" pid="$2" tries=0
+  while [ -z "$(listeners "$port")" ]; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    tries=$((tries + 1)); [ "$tries" -gt 60 ] && return 1
+    sleep 0.5
+  done
+}
+
+stop_all() {
+  free_port "$MIDDLEWARE_PORT" "middleware"
+  free_port "$WEB_PORT" "web app"
+}
+
+MIDDLEWARE_PID=""; WEB_PID=""
+cleanup() {
+  trap - INT TERM EXIT
+  say ""
+  say "Stopping services..."
+  [ -n "$WEB_PID" ] && kill "$WEB_PID" 2>/dev/null
+  [ -n "$MIDDLEWARE_PID" ] && kill "$MIDDLEWARE_PID" 2>/dev/null
+  # npm and vite start children of their own: make sure nothing is left on the ports
+  free_port "$MIDDLEWARE_PORT" "middleware" >/dev/null 2>&1
+  free_port "$WEB_PORT" "web app" >/dev/null 2>&1
+  exit 0
+}
+
+case "${1:-start}" in
+  stop) stop_all; say "Stopped."; exit 0 ;;
+  start|restart) ;;
+  -h|--help|help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) die "unknown command '$1' (use: start, stop, restart)" ;;
+esac
+
+command -v lsof >/dev/null || die "lsof is required to find what uses a port"
+command -v node >/dev/null || die "node is not installed (the middleware needs Node >= 22.13)"
+command -v npm  >/dev/null || die "npm is not installed"
+node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=13)?0:1)' \
+  || die "Node >= 22.13 is required (found $(node -v)); the middleware uses the built-in node:sqlite"
+
+mkdir -p "$LOG_DIR"
+if [ ! -d "$ROOT/web-app/node_modules" ]; then
+  say "Installing web app dependencies (first run)..."
+  (cd "$ROOT/web-app" && npm install) || die "npm install failed in web-app"
+fi
+
+stop_all
+trap cleanup INT TERM EXIT
+
+say "Starting middleware on port $MIDDLEWARE_PORT..."
+(cd "$ROOT/middleware" && PORT="$MIDDLEWARE_PORT" exec node src/server.js) >"$LOG_DIR/middleware.log" 2>&1 &
+MIDDLEWARE_PID=$!
+wait_for_port "$MIDDLEWARE_PORT" "$MIDDLEWARE_PID" || { say "--- middleware.log ---"; tail -n 20 "$LOG_DIR/middleware.log"; die "the middleware did not start"; }
+
+say "Starting web app on port $WEB_PORT..."
+(cd "$ROOT/web-app" && MIDDLEWARE_PORT="$MIDDLEWARE_PORT" exec npx vite --port "$WEB_PORT" --strictPort) >"$LOG_DIR/web-app.log" 2>&1 &
+WEB_PID=$!
+wait_for_port "$WEB_PORT" "$WEB_PID" || { say "--- web-app.log ---"; tail -n 20 "$LOG_DIR/web-app.log"; die "the web app did not start"; }
+
+say ""
+say "Both services are running:"
+say "  Web app     http://localhost:$WEB_PORT"
+say "  Middleware  http://localhost:$MIDDLEWARE_PORT   (health: /api/health)"
+say "  Logs        $LOG_DIR/"
+say "Press Ctrl+C to stop both."
+
+# Stay in the foreground; if either service dies, say so and stop the other one.
+while kill -0 "$MIDDLEWARE_PID" 2>/dev/null && kill -0 "$WEB_PID" 2>/dev/null; do sleep 1; done
+kill -0 "$MIDDLEWARE_PID" 2>/dev/null || say "The middleware stopped unexpectedly; see $LOG_DIR/middleware.log"
+kill -0 "$WEB_PID" 2>/dev/null || say "The web app stopped unexpectedly; see $LOG_DIR/web-app.log"

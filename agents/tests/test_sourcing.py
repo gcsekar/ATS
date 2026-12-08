@@ -122,3 +122,100 @@ def test_default_database_path_reaches_the_agent(db_file, monkeypatch):
     monkeypatch.setenv("ATS_DB_PATH", str(db_file))
     result = graph.run(db_path=None, only=["sourcing"], model_factory=lambda spec: FakeLLM(), registry=discover())
     assert result["errors"] == [] and result["insights_stored"] == 1
+
+
+def test_sourcing_agent_uses_reject_reason_codes_and_a_glossary_of_the_codes_present(db_file):
+    c = sqlite3.connect(db_file)
+    drop_fixture_history(c)
+    add_history(c, 3)
+    c.commit()
+    c.close()
+    llm = FakeLLM()
+    graph.run(db_path=db_file, only=["sourcing"], model_factory=lambda spec: llm, registry=discover())
+    sent = json.loads(llm.calls[0][1].content.split("\n", 1)[1])
+    assert sent["history_benchmark"]["top_rejection_reasons"] == [{"code": "TECH-JD", "count": 3}]
+    assert sent["reason_code_glossary"] == {"TECH-JD": {"description": "Vague or unrealistic job description led to a mismatched profile", "group": "Job description"}}
+
+
+def test_sourcing_output_has_a_section_per_candidate_and_they_are_kept(db_file):
+    """The prompt asks for recommendations per candidate (id, candidate_recommendation, evidence); the output format must allow it, so the model
+    is made to return it, and the sections are stored with the insight."""
+    from langchain_core.messages import AIMessage
+
+    from common.schema import Alternative, EvidenceItem
+    from sourcing.agent import CandidateRecommendation, SourcingOutput, SourcingRecommendation
+
+    ev = lambda ref, v=None, text=None: EvidenceItem(type="stat" if v is not None else "note", ref=ref, value=v, score=None, candidate_ids=None, text=text)
+    answer = SourcingOutput(
+        recommendation=SourcingRecommendation(summary="Fix the screening backlog.", recommendations=[
+            CandidateRecommendation(id="CAND-0002", candidate_recommendation="Close the offer.", evidence=[ev("active.by_stage.Screen.delayed_pct", 50.0)]),
+            CandidateRecommendation(id="CAND-0001", candidate_recommendation="Chase feedback.", evidence=[ev("CAND-0001", text="Good fit.")])]),
+        confidence=0.8, alternative=Alternative(description="Do nothing.", tradeoff="Free."),
+        evidence=[ev("history.by_stage.Screen.delayed_pct", 40.0)], extensions_json='{"bottlenecks": []}')
+    seen = {}
+
+    class Fake(FakeLLM):
+        def with_structured_output(self, schema, include_raw=False, method=None):
+            seen.setdefault("schema", schema.__name__)  # the first call is the agent's; the run-level judge calls later
+            outer = self
+
+            class R:
+                def invoke(self, messages, config=None):
+                    outer.calls.append(messages)
+                    return {"raw": AIMessage(content="", usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}),
+                            "parsed": answer if schema is SourcingOutput else None}
+            return R() if schema is SourcingOutput else super().with_structured_output(schema, include_raw, method)
+
+    result = graph.run(db_path=db_file, only=["sourcing"], model_factory=lambda spec: Fake(), registry=discover())
+    assert seen["schema"] == "SourcingOutput" and result["insights_stored"] == 1
+    row = sqlite3.connect(db_file).execute("SELECT recommendation, evidence, extensions FROM agent_insights WHERE agent = 'sourcing'").fetchone()
+    ext = json.loads(row[2])
+    # the candidate sections are inside the one recommendation that is shown and judged
+    assert row[0] == "Fix the screening backlog.\n\nBy candidate:\n- CAND-0002: Close the offer.\n- CAND-0001: Chase feedback."
+    assert [c["id"] for c in ext["candidate_recommendations"]] == ["CAND-0002", "CAND-0001"]
+    assert ext["candidate_recommendations"][0]["candidate_recommendation"] == "Close the offer." and ext["candidate_recommendations"][0]["evidence"][0]["value"] == 50.0
+    assert ext["bottlenecks"] == []                                   # extensions_json is still honoured
+    assert len(json.loads(row[1])) == 3                               # requisition-level evidence plus both candidates' evidence
+
+
+def test_the_sourcing_prompt_keeps_to_channels_and_speed_and_leaves_rejections_to_the_rejection_agent():
+    from sourcing.agent import PROMPT
+
+    assert "Rejection Reason agent owns why candidates are rejected" in PROMPT and "Do NOT recommend changes to the job description" in PROMPT
+    assert '"job_description"' not in PROMPT and '"candidate_profile"' not in PROMPT  # not its bottleneck causes
+
+
+def test_interviewer_availability_reaches_the_payload_and_the_sourcing_agent(db_file):
+    """KAN-38: interviewers (ids and types, no names) with their unavailable windows and the US holidays go into the master payload; the Sourcing
+    agent is told how many interviewers of the requisition's type can interview on each coming working day."""
+    from orchestrator.payload import build_master_payload
+    from sourcing.availability import summarize
+
+    c = sqlite3.connect(db_file)
+    c.execute("INSERT INTO interviewers (id, name, interview_type) VALUES (1, 'Dana Whitfield', 'Engineering'), (2, 'Lee Park', 'Engineering'), (3, 'Sam Ortiz', 'Non-Engineering')")
+    # Monday 2026-12-21 is 'today'; Dana is away Tue 22 - Wed 23 (whole days), Lee only Tue morning
+    c.execute("INSERT INTO interviewer_unavailability (interviewer_id, unavailable_from, unavailable_to) VALUES (1, '2026-12-22T00:00', '2026-12-24T00:00'), (2, '2026-12-22T08:00', '2026-12-22T11:00')")
+    c.execute("INSERT OR IGNORE INTO us_holidays (date, name) VALUES ('2026-12-25', 'Christmas Day')")
+    c.commit()
+    c.close()
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+    payload = build_master_payload(db.connect_ro(db_file), "r", now)
+    iv = payload["interviewers"]
+    assert [i["id"] for i in iv["interviewers"]] == ["INT-0001", "INT-0002", "INT-0003"] and "Dana" not in json.dumps(iv)  # no names
+    assert iv["holidays"] == [{"date": "2026-12-25", "name": "Christmas Day"}]
+    assert iv["interviewers"][0]["unavailable"] == [{"from": "2026-12-22T00:00", "to": "2026-12-24T00:00"}]
+
+    s = summarize(iv, "Engineering", now)
+    by = {d["date"]: d["available"] for d in s["available_per_working_day"]}
+    assert s["interviewers_of_this_type"] == 2
+    assert (by["2026-12-22"], by["2026-12-23"], by["2026-12-24"]) == (1, 1, 2)  # Dana is out; Lee's morning-only window does not cover the business day
+    assert "2026-12-25" not in by and "2026-12-26" not in by and "2026-12-27" not in by  # the holiday and the weekend are not working days
+    assert len(by) == 10 and s["fewest_available"] == 1 and s["working_days_with_nobody"] == 0
+    assert s["holidays_in_the_period"] == ["2026-12-25"] and len(s["unavailable_windows_coming_up"]) == 2
+
+    add_history(sqlite3.connect(db_file), 0)
+    llm = FakeLLM()
+    graph.run(db_path=db_file, only=["sourcing"], model_factory=lambda spec: llm, registry=discover())
+    sent = json.loads(llm.calls[0][1].content.split("\n", 1)[1])
+    assert sent["interviewer_availability"]["interview_type"] == "Engineering" and sent["interviewer_availability"]["interviewers_of_this_type"] == 2
+    assert "Dana" not in llm.calls[0][1].content

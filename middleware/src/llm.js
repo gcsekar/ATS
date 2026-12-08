@@ -77,14 +77,20 @@ export function removeModel(id) {
 }
 
 // Agents are the folders under /agents that contain an agent.py (same rule as the Python orchestrator).
+// The Orchestrator is configured like an agent (the model that judges each run, versioned prompts) but is not a sub-agent.
+export const ORCHESTRATOR = 'orchestrator';
+const ORCHESTRATOR_DESCRIPTION = 'Judges the consolidated output of every run: is each insight actionable, grounded and free of unsupported claims. Uses the validation LLM.';
+
 export function agentNames() {
   if (!existsSync(AGENTS_DIR)) return [];
-  return readdirSync(AGENTS_DIR, { withFileTypes: true })
+  const subAgents = readdirSync(AGENTS_DIR, { withFileTypes: true })
     .filter((d) => d.isDirectory() && !NOT_AGENTS.has(d.name) && !/^[._]/.test(d.name) && existsSync(resolve(AGENTS_DIR, d.name, 'agent.py')))
     .map((d) => d.name).sort();
+  return existsSync(resolve(AGENTS_DIR, ORCHESTRATOR, 'prompt.md')) ? [ORCHESTRATOR, ...subAgents] : subAgents;
 }
 
 const describe = (name) => {
+  if (name === ORCHESTRATOR) return ORCHESTRATOR_DESCRIPTION;
   const m = /^\s*description\s*=\s*"([^"]*)"/m.exec(readFileSync(resolve(AGENTS_DIR, name, 'agent.py'), 'utf8'));
   return m ? m[1] : '';
 };
@@ -105,7 +111,7 @@ export function listAgentConfig() {
     settings: { trace_mode: getTraceMode() },
     models: listModels(),
     agents: agentNames().map((a) => ({
-      agent: a, description: describe(a),
+      agent: a, description: describe(a), kind: a === ORCHESTRATOR ? 'orchestrator' : 'agent',
       execution_model_id: cfg.get(a)?.execution_model_id ?? null,
       validation_model_id: cfg.get(a)?.validation_model_id ?? null,
     })),
@@ -121,7 +127,7 @@ export function updateAgentConfig(agent, body = {}) {
     if (!Number.isInteger(v) || !getModel(v)) errors[k] = 'must be the id of a configured model, or null';
     return v;
   };
-  const exec = pick('execution_model_id'), val = pick('validation_model_id');
+  const exec = agent === ORCHESTRATOR ? null : pick('execution_model_id'), val = pick('validation_model_id'); // the orchestrator only has a validation (judge) LLM
   if (Object.keys(errors).length) throw new ValidationError(errors);
   db.prepare(`INSERT INTO agent_config (agent, execution_model_id, validation_model_id) VALUES (?, ?, ?)
     ON CONFLICT(agent) DO UPDATE SET execution_model_id = excluded.execution_model_id, validation_model_id = excluded.validation_model_id`).run(agent, exec, val);

@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   status            TEXT NOT NULL,
   tiers             TEXT NOT NULL,
   requisition_count INTEGER NOT NULL DEFAULT 0,
-  errors            TEXT
+  errors            TEXT,
+  name              TEXT,
+  notes             TEXT
 );
 CREATE TABLE IF NOT EXISTS agent_insights (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,6 +39,14 @@ CREATE TABLE IF NOT EXISTS llm_pricing (
 );
 CREATE TABLE IF NOT EXISTS agent_config (
   agent TEXT PRIMARY KEY, execution_model_id INTEGER REFERENCES llm_pricing(id), validation_model_id INTEGER REFERENCES llm_pricing(id)
+);
+CREATE TABLE IF NOT EXISTS run_analysis (
+  run_id     TEXT PRIMARY KEY REFERENCES agent_runs(run_id),
+  status     TEXT NOT NULL,
+  model      TEXT,
+  analysis   TEXT,
+  error      TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE TABLE IF NOT EXISTS agent_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_prompts (
@@ -120,3 +130,16 @@ def load_trace_mode(conn) -> str:
     except Exception:  # an older database without settings
         return "full"
     return r["value"] if r and r["value"] in ("full", "compact") else "full"
+
+
+def load_run_insights(conn, run_id: str) -> list[dict]:
+    """The stored insights of a run, with their row ids and decoded JSON columns."""
+    rows = conn.execute("SELECT * FROM agent_insights WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
+    return [{**dict(r), "evidence": json.loads(r["evidence"]), "alternative": json.loads(r["alternative"]), "extensions": json.loads(r["extensions"]),
+             "cost_of_insight": json.loads(r["cost_of_insight"])} for r in rows]
+
+
+def save_run_analysis(conn, run_id: str, status: str, model: str | None, analysis: dict | None, error: str | None = None) -> None:
+    conn.execute("INSERT OR REPLACE INTO run_analysis (run_id, status, model, analysis, error) VALUES (?, ?, ?, ?, ?)",
+                 (run_id, status, model, json.dumps(analysis) if analysis is not None else None, error))
+    conn.commit()

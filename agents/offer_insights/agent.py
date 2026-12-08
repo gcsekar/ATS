@@ -12,7 +12,9 @@ from common.stats import rate
 from common.tiers import ModelSpec
 from sourcing.agent import SourcingAgent
 
-from .history import ACCEPTED, DECLINED, EXTENDED, analyze, categorize, similar_requisitions
+from common.reasons import RejectReasons
+
+from .history import ACCEPTED, DECLINED, EXTENDED, analyze, similar_requisitions
 
 PROMPT = (Path(__file__).parent / "prompt.md").read_text().strip()  # the base prompt; versions are managed in Agent Configuration
 OFFER_STAGE = re.compile(r"offer", re.I)
@@ -26,7 +28,7 @@ class OfferInsightsAgent(BaseAgent):
     implemented = True
 
     @staticmethod
-    def offer_summary(req: dict[str, Any]) -> dict[str, Any]:
+    def offer_summary(req: dict[str, Any], reasons: RejectReasons) -> dict[str, Any]:
         """The active requisition's own offers: accepted, declined (with category and note) and still pending (with how long they have waited)."""
         accepted, declined, pending = [], [], []
         for c in req["candidates"]:
@@ -41,14 +43,14 @@ class OfferInsightsAgent(BaseAgent):
                 accepted.append(row)
             elif rej or any(DECLINED.search(w["stage"]) for w in wf):
                 note = rej["reason_code"] if rej else next((w["notes"] for w in wf if DECLINED.search(w["stage"])), None)
-                declined.append({**row, "reason_category": categorize(note), "note": note})
+                declined.append({**row, "code": reasons.key(rej.get("reason_cd") if rej else None, note), "note": note})
             else:
                 pending.append(row)
         decided = len(accepted) + len(declined)
         sent = Counter(r["source_channel"] for r in accepted + declined + pending)
         won = Counter(r["source_channel"] for r in accepted)
         return {"offers_extended": decided + len(pending), "accepted": len(accepted), "declined": len(declined), "pending": len(pending),
-                "acceptance_pct_of_decided": rate(len(accepted), decided), "decline_reasons": dict(Counter(d["reason_category"] for d in declined)),
+                "acceptance_pct_of_decided": rate(len(accepted), decided), "decline_reasons": dict(Counter(d["code"] for d in declined)),
                 "by_channel": {ch: {"offers": n, "accepted": won[ch]} for ch, n in sent.items()},
                 "pending_offers": pending, "declined_offers": declined, "accepted_offers": accepted}
 
@@ -56,9 +58,11 @@ class OfferInsightsAgent(BaseAgent):
         """One insight per active requisition, each from its own model call."""
         def build(conn, req):
             similar, match = similar_requisitions(conn, req)
+            reasons = RejectReasons.load(conn)
             body = SourcingAgent.compact(req, payload["sourcing_channels"]) | {
-                "active_offers": self.offer_summary(req), "history_benchmark": analyze(conn, similar, req),
+                "active_offers": self.offer_summary(req, reasons), "history_benchmark": analyze(conn, similar, req),
                 "sourcing_channels": payload["sourcing_channels"], "sla_flow": payload["sla_flow"]}
+            body["reason_code_glossary"] = reasons.glossary_for(body)  # what each code in this data means, for just the codes present
             return body, {"history": {"requisitions": len(similar), **match}, "candidates_analyzed": len(req["candidates"])}
         return self.per_requisition(payload, run_id, llm, spec, config, db_path, build)
 

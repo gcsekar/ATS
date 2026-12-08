@@ -140,7 +140,8 @@ def test_agent_configuration_from_the_database_drives_models_and_validation(db_f
     result = graph.run(db_path=db_file, model_factory=lambda spec: llms.setdefault(spec.model_id, Verdicts()),
                        registry={"demo": DemoAgent()})
     assert result["models"]["demo"] == {"execution": "gpt-6.1-terra", "validation": "claude-haiku-5-5", "source": "config"}
-    assert set(llms) == {"gpt-6.1-terra", "claude-haiku-5-5"}
+    assert set(llms) == {"gpt-6.1-terra", "claude-haiku-5-5", "claude-sonnet-5-5"}  # the last one judges the run: no orchestrator model configured, so the medium tier
+    assert result["models"]["orchestrator"]["validation"] == "claude-sonnet-5-5" and result["run_analysis"] == "complete"
     row = sqlite3.connect(db_file).execute("SELECT cost_of_insight, extensions FROM agent_insights").fetchone()
     assert json.loads(row[0])["model"] == "gpt-6.1-terra" and json.loads(row[0])["usd_estimate"] == 0.0002  # (100*1 + 20*5) per 1M
     v = json.loads(row[1])["validation"]

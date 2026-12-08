@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { db } from './db.js';
 import { ValidationError, parseId } from './requisitions.js';
+import * as reasons from './reasons.js';
 
 export const OWNERS = ['Hiring manager', 'Recruiter', 'Engineering lead', 'Talent ops', 'Sourcing lead'];
 export const ACTION_STATUSES = ['Open', 'In progress', 'Done'];
@@ -106,36 +107,32 @@ function withChange(reqId, runId, stages) {
 
 // ---------- rejections ----------
 
-const CATEGORIES = [
-  ['Accepted a counter-offer', /counter-?offer/i],
-  ['Compensation', /compensation|salary|package|pay\b/i],
-  ['Notice period / joining date', /notice period|joining date/i],
-  ['Relocation / work mode', /relocat|remote|hybrid|work-mode/i],
-  ['Role scope', /scope/i],
-  ['Competing offer', /competing|growth path|another offer/i],
-  ['Job description unclear', /job description|\bjd\b|vague|unrealistic/i],
-  ['Poor-fit sourcing channel', /poor[- ]fit|sourced from a poor|wrong channel/i],
-  ['Soft skills', /soft[- ]skill|communicat|interpersonal|ownership|stakeholder|articulat|collaborat|listen|people-management/i],
-  ['Technical skills', /technical|system design|coding|problem-solving|skills|golang|technolog|demonstrate|exercise|depth|expertise/i],
-];
-export const classify = (text) => CATEGORIES.find(([, re]) => re.test(text ?? ''))?.[0] ?? 'Unclassified';
+// A rejection's reason is its stored reject reason code (reject_reasons table); notes without one are coded by the table's patterns.
+const UNCODED = 'Unclassified';
+export function classify(text) {
+  const code = reasons.classify(text);
+  return code ? reasons.labelOf(code) : UNCODED;
+}
 
 function rejections(reqId, windowDays, now) {
   const since = new Date(now - windowDays * DAY).toISOString();
-  const rows = db.prepare(`SELECT r.id, r.stage, r.reason_code, r.rejected_at FROM rejections r JOIN candidates c ON c.id = r.candidate_id
-                           WHERE c.req_id = ? AND r.rejected_at >= ? ORDER BY r.rejected_at DESC`).all(reqId, since).map((r) => ({ ...r, category: classify(r.reason_code) }));
-  const counts = new Map();
-  for (const r of rows) counts.set(r.category, (counts.get(r.category) ?? 0) + 1);
-  const total = rows.length, unclassified = counts.get('Unclassified') ?? 0;
-  counts.delete('Unclassified');
-  let reasons = [...counts].map(([label, n]) => ({ label, count: n })).sort((a, b) => b.count - a.count);
+  const rows = db.prepare(`SELECT r.id, r.stage, r.reason_code, r.reason_cd, r.rejected_at FROM rejections r JOIN candidates c ON c.id = r.candidate_id
+                           WHERE c.req_id = ? AND r.rejected_at >= ? ORDER BY r.rejected_at DESC`).all(reqId, since).map((r) => {
+    const code = r.reason_cd ?? reasons.classify(r.reason_code);
+    return { ...r, code, category: code ? reasons.labelOf(code) : UNCODED };
+  });
+  const counts = new Map(), codeOf = new Map();
+  for (const r of rows) { counts.set(r.category, (counts.get(r.category) ?? 0) + 1); if (r.code) codeOf.set(r.category, r.code); }
+  const total = rows.length, unclassified = counts.get(UNCODED) ?? 0;
+  counts.delete(UNCODED);
+  let reasonsList = [...counts].map(([label, n]) => ({ code: codeOf.get(label) ?? null, label, count: n })).sort((a, b) => b.count - a.count);
   // Groups under MIN_GROUP stay visible but are marked as small samples; the unclassified share is always its own bar.
-  reasons = reasons.map((r) => ({ ...r, small: r.count < MIN_GROUP }));
-  if (unclassified) reasons.push({ label: 'Couldn’t categorize', count: unclassified, unclassified: true, small: unclassified < MIN_GROUP });
-  reasons = reasons.map((r) => ({ ...r, percent: pct(r.count, total) }));
-  const small = reasons.filter((r) => r.small);
+  reasonsList = reasonsList.map((r) => ({ ...r, small: r.count < MIN_GROUP }));
+  if (unclassified) reasonsList.push({ code: null, label: 'Couldn’t categorize', count: unclassified, unclassified: true, small: unclassified < MIN_GROUP });
+  reasonsList = reasonsList.map((r) => ({ ...r, percent: pct(r.count, total) }));
+  const small = reasonsList.filter((r) => r.small);
   return {
-    window_days: windowDays, total, reasons, small_groups: small.length,
+    window_days: windowDays, total, reasons: reasonsList, small_groups: small.length,
     unclassified: { count: unclassified, percent: pct(unclassified, total), target_percent: UNCLASSIFIED_TARGET, flagged: total > 0 && pct(unclassified, total) > UNCLASSIFIED_TARGET },
     notice_timeliness: null, // decision-to-notice dates are not recorded yet
     _unclassified_rows: rows.filter((r) => r.category === 'Unclassified'),
@@ -368,4 +365,162 @@ export function review(body = {}) {
   db.prepare(`INSERT INTO review_decisions (req_id, item_key, decision, note) VALUES (?, ?, ?, ?)
               ON CONFLICT (req_id, item_key) DO UPDATE SET decision = excluded.decision, note = excluded.note, decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`).run(id, key, body.decision, note);
   return { req_id: reqLabel(id), item_key: key, decision: body.decision, note };
+}
+
+
+// ---------- run-level analysis (KAN-35) ----------
+// One run: every agent's insights across all requisitions, with the orchestrator judge's verdict on each
+// (actionable? grounded? free of unsupported claims?) next to the agent's own independent check.
+
+const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const usdSum = (xs) => Math.round(xs.reduce((a, b) => a + (b ?? 0), 0) * 1e6) / 1e6;
+
+export function runList(limit = -1) { // every run, newest first (a negative limit means no limit)
+  return db.prepare(`SELECT r.run_id, r.name, r.notes, r.started_at, r.finished_at, r.status, a.status AS judgment, a.analysis,
+      (SELECT COUNT(*) FROM agent_insights i WHERE i.run_id = r.run_id) AS insights
+    FROM agent_runs r LEFT JOIN run_analysis a ON a.run_id = r.run_id ORDER BY r.started_at DESC LIMIT ?`).all(limit).map((r) => {
+    const a = json(r.analysis, null);
+    return { run_id: r.run_id, name: r.name ?? null, notes: r.notes ?? null, started_at: r.started_at, finished_at: r.finished_at, status: r.status, insights: r.insights, judgment: r.judgment ?? 'none',
+      trust: a?.overall_trust ?? null, fully_sound_pct: a?.rates?.overall?.fully_sound_pct ?? null };
+  });
+}
+
+export function runAnalysis(runId) {
+  const id = runId ?? db.prepare('SELECT run_id FROM agent_runs ORDER BY started_at DESC LIMIT 1').get()?.run_id;
+  const run = id && db.prepare('SELECT * FROM agent_runs WHERE run_id = ?').get(id);
+  if (!run) return null;
+  const row = db.prepare('SELECT * FROM run_analysis WHERE run_id = ?').get(run.run_id);
+  const a = json(row?.analysis, null);
+  const judged = new Map((a?.insights ?? []).map((j) => [j.insight_id, j]));
+  const insights = db.prepare('SELECT * FROM agent_insights WHERE run_id = ? ORDER BY agent, id').all(run.run_id).map((r) => {
+    const ext = json(r.extensions, {}), cost = json(r.cost_of_insight, {}), v = ext.validation, j = judged.get(r.id);
+    return {
+      id: r.id, agent: r.agent, req_id: ext.req_id ?? null, recommendation: r.recommendation, confidence: r.confidence, confidence_level: level(r.confidence),
+      evidence_count: json(r.evidence, []).length, cost_usd: cost.usd_estimate ?? null, latency_ms: cost.latency_ms ?? null, model: cost.model ?? null,
+      agent_check: v ? { supported: v.error ? null : !!v.supported, issues: v.issues ?? [], error: v.error ?? null, model: v.model ?? null, cost_usd: v.usd_estimate ?? null } : null,
+      judgment: j ? { actionable: j.actionable, actionable_reason: j.actionable_reason, grounded: j.grounded, grounded_reason: j.grounded_reason, unsupported_claims: j.unsupported_claims } : null,
+    };
+  });
+
+  const agents = [...new Set(insights.map((i) => i.agent))].map((name) => {
+    const mine = insights.filter((i) => i.agent === name);
+    const checked = mine.filter((i) => i.agent_check && i.agent_check.supported !== null);
+    const summary = a?.agents?.find((x) => x.agent === name);
+    return {
+      agent: name, insights: mine.length, avg_confidence: avg(mine.map((i) => i.confidence)) === null ? null : Math.round(avg(mine.map((i) => i.confidence)) * 100) / 100,
+      own_check_supported_pct: checked.length ? pct(checked.filter((i) => i.agent_check.supported).length, checked.length) : null, own_check_n: checked.length,
+      cost_usd: usdSum(mine.flatMap((i) => [i.cost_usd, i.agent_check?.cost_usd])), rates: a?.rates?.by_agent?.[name] ?? null,
+      summary: summary?.summary ?? null, concerns: summary?.concerns ?? [],
+    };
+  });
+
+  const checkedAll = insights.filter((i) => i.agent_check && i.agent_check.supported !== null);
+  const status = row?.status ?? 'none';
+  const errors = json(run.errors, null) ?? [];
+  const gaps = [];
+  if (status === 'none') gaps.push('This run was made before run-level judgment existed, so only the agents’ own checks are shown.');
+  if (status === 'failed') gaps.push(`The run-level judgment failed, so insights are not judged: ${row.error}`);
+  if (status === 'skipped') gaps.push('No insights were produced, so there was nothing to judge.');
+  if (a?.unjudged_insight_ids?.length) gaps.push(`The judge returned no verdict for ${plural(a.unjudged_insight_ids.length, 'insight')}.`);
+  for (const e of errors) gaps.push(`${e.agent}: ${e.error}`);
+  const missingChecks = insights.length - checkedAll.length;
+  if (missingChecks) gaps.push(`${plural(missingChecks, 'insight')} had no working independent check by the agent’s own validator.`);
+  if (insights.length && insights.length < 5) gaps.push(`Only ${plural(insights.length, 'insight')} in this run, so percentages move a lot with each one.`);
+
+  const trend = db.prepare(`SELECT r.run_id, r.started_at, a.analysis FROM agent_runs r JOIN run_analysis a ON a.run_id = r.run_id AND a.status = 'complete'
+    ORDER BY r.started_at DESC LIMIT 10`).all().reverse().map((t) => {
+    const o = json(t.analysis, {})?.rates?.overall ?? {};
+    return { run_id: t.run_id, started_at: t.started_at, judged: o.judged ?? 0, actionable_pct: o.actionable_pct ?? null, grounded_pct: o.grounded_pct ?? null, claims_free_pct: o.claims_free_pct ?? null };
+  });
+
+  return {
+    runs: runList(),
+    run: { run_id: run.run_id, name: run.name ?? null, notes: run.notes ?? null, started_at: run.started_at, finished_at: run.finished_at, status: run.status, requisitions: run.requisition_count,
+      models: json(run.tiers, {}), errors },
+    judgment: { status, model: row?.model ?? null, error: row?.error ?? null, prompt_version: a?.prompt_version ?? null,
+      trust: a ? { level: a.overall_trust, reason: a.overall_summary } : { level: 'Not judged', reason: status === 'failed' ? 'The run-level judgment failed.' : 'This run has no run-level judgment.' },
+      cross_agent_issues: a?.cross_agent_issues ?? [], top_actions: a?.top_actions ?? [] },
+    totals: { insights: insights.length, agents: agents.length, requisitions: new Set(insights.map((i) => i.req_id).filter(Boolean)).size,
+      rates: a?.rates?.overall ?? null, own_check_supported_pct: checkedAll.length ? pct(checkedAll.filter((i) => i.agent_check.supported).length, checkedAll.length) : null,
+      own_check_n: checkedAll.length, cost_usd: usdSum([...insights.flatMap((i) => [i.cost_usd, i.agent_check?.cost_usd]), a?.cost?.usd_estimate]),
+      judge_cost_usd: a?.cost?.usd_estimate ?? null },
+    agents, insights, cross_agent_issues: a?.cross_agent_issues ?? [], trend, gaps,
+  };
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// ---------- naming, annotating and deleting runs ----------
+
+const MAX_RUN_NAME = 80, MAX_RUN_NOTES = 2000;
+
+// A run can be given a name (shown in the Run drop-down) and notes for future reference. Empty clears it.
+export function updateRun(runId, body = {}) {
+  const cur = db.prepare('SELECT * FROM agent_runs WHERE run_id = ?').get(runId);
+  if (!cur) return null;
+  const errors = {};
+  const text = (k, max) => {
+    if (body[k] === undefined) return cur[k] ?? null;
+    if (body[k] !== null && typeof body[k] !== 'string') { errors[k] = `${k} must be text`; return null; }
+    const v = (body[k] ?? '').trim();
+    if (v.length > max) errors[k] = `${k} must be at most ${max} characters`;
+    return v || null;
+  };
+  if (body.name === undefined && body.notes === undefined) errors.name = 'send a name and/or notes';
+  const name = text('name', MAX_RUN_NAME), notes = text('notes', MAX_RUN_NOTES);
+  if (Object.keys(errors).length) throw new ValidationError(errors);
+  db.prepare('UPDATE agent_runs SET name = ?, notes = ? WHERE run_id = ?').run(name, notes, cur.run_id);
+  return runList().find((r) => r.run_id === cur.run_id);
+}
+
+// Deletes a run with its insights, run-level judgment and the pipeline snapshots taken for it. A run that is still running is refused.
+export function deleteRun(runId) {
+  const cur = db.prepare('SELECT run_id, status FROM agent_runs WHERE run_id = ?').get(runId);
+  if (!cur) return null;
+  if (cur.status === 'running') throw new ValidationError({ run_id: 'this run is still running; wait for it to finish before deleting it' });
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM agent_insights WHERE run_id = ?').run(cur.run_id);
+    db.prepare('DELETE FROM run_analysis WHERE run_id = ?').run(cur.run_id);
+    db.prepare('DELETE FROM dashboard_snapshots WHERE run_id = ?').run(cur.run_id);
+    db.prepare('DELETE FROM agent_runs WHERE run_id = ?').run(cur.run_id);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return true;
+}
+
+// ---------- run summary (KAN-36): every run on one table, newest first ----------
+
+const RUN_STATUS = { completed: 'Complete', partial: 'Partial', failed: 'Failed', running: 'Running' };
+
+// Per run: when it ran, its name and notes, the LLMs each agent ran and was validated with, what it cost, and its status.
+export function runSummaries() {
+  const cost = new Map(); // run_id -> usd: every insight, each agent's own check, and the run-level judge
+  const checks = new Map(); // run_id -> { checked, passed }: the agents' own independent checks that ran
+  const add = (id, v) => cost.set(id, (cost.get(id) ?? 0) + (v ?? 0));
+  for (const i of db.prepare('SELECT run_id, cost_of_insight, extensions FROM agent_insights').all()) {
+    const ext = json(i.extensions, {});
+    add(i.run_id, json(i.cost_of_insight, {}).usd_estimate);
+    add(i.run_id, ext.validation?.usd_estimate);
+    if (ext.validation && !ext.validation.error) {
+      const c = checks.get(i.run_id) ?? { checked: 0, passed: 0 };
+      c.checked += 1;
+      c.passed += ext.validation.supported ? 1 : 0;
+      checks.set(i.run_id, c);
+    }
+  }
+  const judged = new Map(db.prepare("SELECT run_id, analysis FROM run_analysis WHERE status = 'complete'").all().map((a) => [a.run_id, json(a.analysis, {})]));
+  const insights = new Map(db.prepare('SELECT run_id, COUNT(*) AS n FROM agent_insights GROUP BY run_id').all().map((r) => [r.run_id, r.n]));
+  return db.prepare('SELECT run_id, name, notes, started_at, finished_at, status, requisition_count, tiers FROM agent_runs ORDER BY started_at DESC, run_id DESC').all().map((r) => {
+    const tiers = json(r.tiers, {});
+    const llms = Object.entries(tiers ?? {}).map(([agent, m]) => ({ agent, kind: agent === 'orchestrator' ? 'judge' : 'agent', execution: m?.execution ?? null, validation: m?.validation ?? null }))
+      .sort((a, b) => (a.kind === 'judge') - (b.kind === 'judge') || a.agent.localeCompare(b.agent));
+    const usd = (cost.get(r.run_id) ?? 0) + (judged.get(r.run_id)?.cost?.usd_estimate ?? 0);
+    const rates = judged.get(r.run_id)?.rates?.overall ?? null; // the orchestrator judge's verdicts on every insight of the run
+    const own = checks.get(r.run_id);
+    return { run_id: r.run_id, started_at: r.started_at, finished_at: r.finished_at, name: r.name ?? null, notes: r.notes ?? null, status: r.status, status_label: RUN_STATUS[r.status] ?? r.status,
+      requisitions: r.requisition_count, insights: insights.get(r.run_id) ?? 0, llms,
+      actionable_pct: rates?.actionable_pct ?? null, grounded_pct: rates?.grounded_pct ?? null, judged: rates?.judged ?? 0,
+      agent_checks_pct: own ? pct(own.passed, own.checked) : null, agent_checks_n: own?.checked ?? 0, cost_usd: insights.has(r.run_id) || judged.has(r.run_id) ? Math.round(usd * 1e6) / 1e6 : null };
+  });
 }

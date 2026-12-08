@@ -6,6 +6,7 @@ import { db } from './db.js';
 import * as reqs from './requisitions.js';
 import * as sla from './sla.js';
 import * as sourcing from './sourcing.js';
+import * as reasons from './reasons.js';
 import { TIERS, split, slots, buildJourney, kindOf } from './aisourcing.js';
 
 export const ENGINEERING_TITLES = {
@@ -175,7 +176,7 @@ export function generate(body) {
   const insReq = db.prepare('INSERT INTO requisitions (title, skill_desc, role_family, level, opened_at, status, target_close_days, num_roles, jd_quality, is_history) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)');
   const insCand = db.prepare('INSERT INTO candidates (req_id, source_channel, name, skill_desc, applied_at, data_quality, data_class) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const insEvt = db.prepare('INSERT INTO stage_events (candidate_id, stage, entered_at, exited_at, outcome, feedback, baseline_sla_days, current_sla_days, sla_delay_days) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  const insRej = db.prepare('INSERT INTO rejections (candidate_id, stage, reason_code, rejected_at) VALUES (?, ?, ?, ?)');
+  const insRej = db.prepare('INSERT INTO rejections (candidate_id, stage, reason_code, reason_cd, rejected_at) VALUES (?, ?, ?, ?, ?)');
 
   const stats = { requisitions: 0, candidates: 0, accepted: 0, rejected: 0, wrong_channel: 0 };
   db.exec('BEGIN');
@@ -216,7 +217,7 @@ export function generate(body) {
           const m = e.exited_at ? sla.metrics(baseline.get(e.stage) ?? null, e.entered_at, e.exited_at) : {};
           insEvt.run(cid, e.stage, e.entered_at, e.exited_at ?? null, e.outcome ?? null, e.feedback, m.baseline_sla_days ?? null, m.current_sla_days ?? null, m.sla_delay_days ?? null);
         }
-        if (r.j.rejection) { insRej.run(cid, r.j.rejection.stage, r.j.rejection.reason_code, r.j.rejection.rejected_at); stats.rejected += 1; }
+        if (r.j.rejection) { insRej.run(cid, r.j.rejection.stage, r.j.rejection.reason_code, reasons.classify(r.j.rejection.reason_code), r.j.rejection.rejected_at); stats.rejected += 1; }
         if (!r.c.right) stats.wrong_channel += 1;
       }
       stats.requisitions += 1;

@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import Sidebar from '../partials/Sidebar';
 import Header from '../partials/Header';
 import useCloseOnEscape from '../utils/useCloseOnEscape';
+import { TIMES, label12 } from '../utils/interviewTimes';
 import aiIcon from '../images/ai_sparkle_icon.svg';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -321,26 +322,83 @@ export function CandidateCard({ c, sla, sub, onOpen, onDragStart, onDragEnd }) {
   );
 }
 
+// Next working day (Monday to Friday) after today, as YYYY-MM-DD: where the interview date starts.
+function nextWorkingDay() {
+  const d = new Date();
+  do { d.setDate(d.getDate() + 1); } while ([0, 6].includes(d.getDay()));
+  return d.toLocaleDateString('en-CA');
+}
+
 // Mandatory feedback for moving a candidate forward or rejecting. Cancel leaves the candidate where it is.
+// Moving to an interview step also needs an available interviewer of the right type and a time slot (KAN-41); with nobody available the
+// candidate cannot move and only the comments are saved.
 function FeedbackDialog({ action, onClose, onDone }) {
   const { mode, candidate, toStage } = action;
   const [feedback, setFeedback] = useState('');
+  const [reasonCd, setReasonCd] = useState('');
+  const [reasons, setReasons] = useState([]);
+  const [slot, setSlot] = useState({ date: nextWorkingDay(), from: '10:00', to: '11:00' });
+  const [opts, setOpts] = useState(null);           // what the server says about the interview at the next step
+  const [interviewerId, setInterviewerId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useCloseOnEscape(onClose);
   const reject = mode === 'reject';
+
+  // The reject reason codes that apply to this stage (Settings: reject_reasons table).
+  useEffect(() => {
+    if (!reject) return;
+    fetch(`/api/reject-reasons?stage=${encodeURIComponent(candidate.stage)}`).then((r) => (r.ok ? r.json() : { reasons: [] })).then((d) => setReasons(d.reasons)).catch(() => setReasons([]));
+  }, [reject, candidate.stage]);
+
+  // Who can interview at the next step for the chosen slot: only available interviewers of the right type are listed.
+  useEffect(() => {
+    if (reject) return undefined;
+    let live = true;
+    const q = new URLSearchParams({ date: slot.date, from: slot.from, to: slot.to });
+    fetch(`/api/candidates/${candidate.candidate_id}/interview-options?${q}`).then((r) => (r.ok ? r.json() : null)).then((o) => {
+      if (!live || !o) return;
+      setOpts(o);
+      setInterviewerId((cur) => (o.interviewers.some((i) => i.interviewer_id === cur) ? cur : ''));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [reject, candidate.candidate_id, slot.date, slot.from, slot.to]);
+
+  const needsInterviewer = !reject && Boolean(opts?.required);
+  const noneAvailable = needsInterviewer && opts.interviewers.length === 0;
+
+  const failure = (data, res) => data?.details?.feedback || data?.details?.reason_cd || data?.details?.interviewer_id || data?.details?.interview_date || data?.details?.interview_from
+    || data?.details?.interview_to || data?.error || `Request failed (${res.status})`;
 
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
+      const body = reject ? { feedback, reason_cd: reasonCd }
+        : needsInterviewer ? { feedback, interviewer_id: interviewerId, interview_date: slot.date, interview_from: slot.from, interview_to: slot.to } : { feedback };
       const res = await fetch(`/api/candidates/${candidate.candidate_id}/${reject ? 'reject' : 'advance'}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feedback }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.details?.feedback || data?.error || `Request failed (${res.status})`);
+      if (!res.ok) throw new Error(failure(data, res));
       onDone();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // With nobody available the candidate stays where they are; only the interview comments are saved.
+  const saveCommentsOnly = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/candidates/${candidate.candidate_id}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feedback }) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(failure(data, res));
+      onDone(`Comments saved for ${candidate.name}. They were not moved to ${toStage} because no ${opts.interviewer_type} interviewer is available.`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -359,15 +417,68 @@ function FeedbackDialog({ action, onClose, onDone }) {
               : <>Move <strong>{candidate.name}</strong> from <strong>{candidate.stage}</strong> to <strong>{toStage}</strong>.</>}
           </div>
         </div>
+        {reject && (
+          <div>
+            <label className="block text-sm font-medium mb-1" htmlFor="reason_cd">Reject reason <span className="text-red-500">*</span></label>
+            <select id="reason_cd" className="form-select w-full" value={reasonCd} onChange={(e) => setReasonCd(e.target.value)} autoFocus>
+              <option value="">Choose a reason…</option>
+              {reasons.map((r) => <option key={r.code} value={r.code}>{r.code} · {r.label}</option>)}
+            </select>
+          </div>
+        )}
         <div>
           <label className="block text-sm font-medium mb-1" htmlFor="feedback">Feedback <span className="text-red-500">*</span></label>
           <textarea id="feedback" className="form-textarea w-full" rows={4} maxLength={2000} value={feedback} onChange={(e) => setFeedback(e.target.value)}
-            placeholder={reject ? 'Why is the candidate being rejected?' : 'Descriptive feedback on this stage'} autoFocus />
+            placeholder={reject ? 'Add detail to the reason above' : 'Descriptive feedback on this stage'} autoFocus={!reject} />
         </div>
+        {needsInterviewer && (
+          <fieldset className="space-y-3 rounded-lg border border-gray-200 dark:border-gray-700/60 p-3">
+            <legend className="px-1 text-sm font-medium text-gray-800 dark:text-gray-100">Interview at {toStage}</legend>
+            <div className="text-xs text-gray-500 dark:text-gray-400">Choose a time (Pacific time, 8:00 AM to 5:00 PM) and then one of the available <strong>{opts.interviewer_type}</strong> interviewers.</div>
+            <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+              <div>
+                <label className="block text-xs font-medium mb-1" htmlFor="iv-date">Date <span className="text-red-500">*</span></label>
+                <input id="iv-date" type="date" className="form-input w-full" min="2020-01-01" max="2099-12-31" value={slot.date} onChange={(e) => setSlot((x) => ({ ...x, date: e.target.value }))} />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" htmlFor="iv-from">From <span className="text-red-500">*</span></label>
+                <select id="iv-from" className="form-select" value={slot.from} onChange={(e) => setSlot((x) => ({ ...x, from: e.target.value, to: x.to <= e.target.value ? (TIMES[TIMES.indexOf(e.target.value) + 1] ?? x.to) : x.to }))}>
+                  {TIMES.slice(0, -1).map((t) => <option key={t} value={t}>{label12(t)}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" htmlFor="iv-to">To <span className="text-red-500">*</span></label>
+                <select id="iv-to" className="form-select" value={slot.to} onChange={(e) => setSlot((x) => ({ ...x, to: e.target.value }))}>
+                  {TIMES.filter((t) => t > slot.from).map((t) => <option key={t} value={t}>{label12(t)}</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1" htmlFor="iv-person">Interviewer <span className="text-red-500">*</span></label>
+              <select id="iv-person" className="form-select w-full" value={interviewerId} onChange={(e) => setInterviewerId(e.target.value)} disabled={noneAvailable}>
+                <option value="">{noneAvailable ? 'No interviewer available' : `Choose an available ${opts.interviewer_type} interviewer…`}</option>
+                {opts.interviewers.map((i) => <option key={i.interviewer_id} value={i.interviewer_id}>{i.name} ({i.interviewer_id})</option>)}
+              </select>
+              {!noneAvailable && <div className="text-xs mt-1 text-gray-500 dark:text-gray-400">{opts.interviewers.length} of {opts.interviewers_of_type} {opts.interviewer_type} interviewers are available for this slot.</div>}
+            </div>
+            {noneAvailable && (
+              <div className="rounded-lg px-3 py-2 text-sm bg-amber-500/10 text-amber-700 dark:text-amber-400" role="status">
+                {opts.problem ? `${opts.problem[0].toUpperCase()}${opts.problem.slice(1)}.`
+                  : opts.interviewers_of_type === 0 ? `There are no ${opts.interviewer_type} interviewers. Add some under Settings → Interviewers → List of Interviewers.`
+                  : `No ${opts.interviewer_type} interviewer is available for this slot.`}
+                {' '}{opts.problem || opts.interviewers_of_type === 0 ? '' : 'Try another date or time. '}The candidate cannot move to the next step without an interviewer; only your comments can be saved.
+              </div>
+            )}
+          </fieldset>
+        )}
         {error && <div className="text-sm text-red-500" role="alert">{error}</div>}
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="btn border-gray-200 dark:border-gray-700/60 text-gray-800 dark:text-gray-300" onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={busy || !feedback.trim()}
+          {noneAvailable && (
+            <button type="button" disabled={busy || !feedback.trim()} onClick={saveCommentsOnly}
+              className="btn border-violet-500/40 text-violet-600 hover:bg-violet-500/10 disabled:opacity-60">{busy ? 'Saving…' : 'Save comments only'}</button>
+          )}
+          <button type="submit" disabled={busy || !feedback.trim() || (reject && !reasonCd) || (!reject && !opts) || (needsInterviewer && !interviewerId)}
             className={`btn text-white disabled:opacity-60 ${reject ? 'bg-red-500 hover:bg-red-600' : 'bg-violet-500 hover:bg-violet-600'}`}>
             {busy ? 'Saving…' : reject ? 'Reject' : 'Move'}
           </button>
@@ -412,8 +523,35 @@ export function CandidateDetails({ candidateId, nextStage, canAct, onClose, onMo
                 {row('Skillset', <span className="whitespace-pre-wrap">{d.skill_desc}</span>)}
                 {d.data_quality && row('Data quality', d.data_quality)}
                 {d.data_quality && row('Data class', <span className="whitespace-pre-wrap">{d.data_class}</span>)}
-                {d.rejection && row('Rejection reason', <span className="whitespace-pre-wrap">{d.rejection.reason_code}</span>)}
+                {d.rejection?.reason_cd && row('Reject reason code', <span><strong>{d.rejection.reason_cd}</strong> · {d.rejection.reason_label}</span>)}
+                {d.rejection && row('Rejection note', <span className="whitespace-pre-wrap">{d.rejection.reason_code}</span>)}
               </div>
+              {d.interviews?.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100 mb-2">Interviews</h3>
+                  <ul className="space-y-2">
+                    {d.interviews.map((v, i) => (
+                      <li key={i} className="rounded-lg border border-gray-100 dark:border-gray-700/60 p-3 text-sm">
+                        <div className="font-medium text-gray-800 dark:text-gray-100">{v.stage}</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{v.interviewer_name} ({v.interviewer_id}, {v.interview_type}) · {new Date(`${v.starts_at.slice(0, 10)}T00:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}, {label12(v.starts_at.slice(11, 16))} to {label12(v.ends_at.slice(11, 16))} PST</div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {d.comments?.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100 mb-2">Comments saved without moving</h3>
+                  <ul className="space-y-2">
+                    {d.comments.map((c, i) => (
+                      <li key={i} className="rounded-lg border border-gray-100 dark:border-gray-700/60 p-3 text-sm">
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{c.stage} · {fmt(c.created_at)}</div>
+                        <div className="text-xs mt-1 text-gray-700 dark:text-gray-300 whitespace-pre-wrap">{c.comment}</div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div>
                 <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100 mb-2">Stage history</h3>
                 <ol className="space-y-2">
@@ -531,8 +669,9 @@ function SourcingFlow() {
     if (c) { setNotice(''); setAction({ mode: 'reject', candidate: c }); }
   };
 
-  const actionDone = async () => {
+  const actionDone = async (message) => {
     setAction(null);
+    setNotice(typeof message === 'string' ? message : '');
     await loadCandidates(selected);
   };
 

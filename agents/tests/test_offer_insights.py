@@ -6,7 +6,8 @@ from orchestrator import graph
 from orchestrator.payload import build_master_payload
 from orchestrator.registry import discover
 from offer_insights.agent import OfferInsightsAgent
-from offer_insights.history import analyze, categorize, similar_requisitions
+from common.reasons import RejectReasons
+from offer_insights.history import analyze, similar_requisitions
 from tests.conftest import FakeLLM
 from tests.test_sourcing import BASE, drop_fixture_history, iso
 from datetime import timedelta
@@ -37,14 +38,16 @@ def add_offers(c, n, start=100):
                 c.execute("INSERT INTO rejections (candidate_id, stage, reason_code, rejected_at) VALUES (?,?,?,?)", (cid, "Offer Extended", text, t))
 
 
-def test_categorize_offer_declines():
-    assert categorize("The candidate accepted a counter-offer from the current employer.") == "Counter-offer from current employer"
-    assert categorize("declined for a higher compensation package") == "Compensation"
-    assert categorize("notice period and joining date could not be aligned") == "Timing (notice period / joining date)"
-    assert categorize("relocation or work-mode (remote/hybrid) constraints") == "Better work environment / culture"
-    assert categorize("chose a competing offer with a stronger growth path") == "Competing offer / better growth"
-    assert categorize("the role scope was smaller than expected") == "Role scope"
-    assert categorize("no idea") == "Other" and categorize(None) == "Other"
+def test_offer_declines_are_coded_with_the_reject_reason_table(db_file):
+    r = RejectReasons.load(db.connect_ro(db_file))
+    code = lambda t: r.resolve(None, t)[0]
+    assert code("The candidate accepted a counter-offer from the current employer.") == "OFR-COUNTER"
+    assert code("declined for a higher compensation package") == "OFR-COMP"
+    assert code("notice period and joining date could not be aligned") == "OFR-NOTICE"
+    assert code("relocation or work-mode (remote/hybrid) constraints") == "OFR-RELOC"
+    assert code("chose a competing offer with a stronger growth path") == "OFR-COMPETE"
+    assert code("the role scope was smaller than expected") == "OFR-SCOPE"
+    assert r.resolve(None, "no idea") == (None, "Unclassified")
 
 
 def test_history_offer_analysis(db_file):
@@ -57,7 +60,8 @@ def test_history_offer_analysis(db_file):
     h = analyze(conn, rows, REQ)
     assert (h["offers_extended"], h["decided_offers"], h["pending_offers"], h["accepted"], h["declined"]) == (20, 15, 5, 5, 10)
     assert h["acceptance_pct_of_decided_offers"] == 33.3
-    assert {r["reason"]: r["count"] for r in h["decline_reasons"]} == {"Compensation": 5, "Counter-offer from current employer": 5}
+    assert {r["code"]: r["count"] for r in h["decline_reasons"]} == {"OFR-COMP": 5, "OFR-COUNTER": 5}
+    assert all("reason" not in r for r in h["decline_reasons"])  # the description is sent once, in the glossary, not repeated
     t = h["timing"]
     assert (t["offers_when_sla_missed"], t["acceptance_pct_when_offer_sla_missed"], t["acceptance_pct_when_offer_on_time"]) == (5, 0.0, 50.0)
     assert h["channels"][0]["channel"] == "Dice"
@@ -85,9 +89,9 @@ def test_active_offer_summary(db_file):
     c.execute("INSERT INTO rejections (candidate_id, stage, reason_code, rejected_at) VALUES (11, 'Offer Extended', 'Offer rejected. Wanted higher compensation.', '2026-01-05T00:00:00.000Z')")
     c.commit()
     req = build_master_payload(db.connect_ro(db_file), "r")["requisitions"][0]
-    s = OfferInsightsAgent.offer_summary(req)
+    s = OfferInsightsAgent.offer_summary(req, RejectReasons.load(db.connect_ro(db_file)))
     assert (s["offers_extended"], s["accepted"], s["declined"], s["pending"], s["acceptance_pct_of_decided"]) == (3, 1, 1, 1, 50.0)
-    assert s["decline_reasons"] == {"Compensation": 1} and s["pending_offers"][0]["candidate_id"] == "CAND-0012"
+    assert s["decline_reasons"] == {"OFR-COMP": 1} and s["declined_offers"][0]["code"] == "OFR-COMP" and s["pending_offers"][0]["candidate_id"] == "CAND-0012"
     assert s["by_channel"]["Dice"] == {"offers": 3, "accepted": 1}
 
 
@@ -119,3 +123,18 @@ def test_default_prompt_version_is_used_by_the_offer_agent(db_file):
     assert llm.calls[0][0].content.startswith("Be terse about offers.")
     ext = json.loads(sqlite3.connect(db_file).execute("SELECT extensions FROM agent_insights").fetchone()[0])
     assert ext["prompt_version"]["name"] == "Terse"
+
+
+def test_the_model_gets_a_glossary_of_only_the_codes_in_its_data(db_file):
+    c = sqlite3.connect(db_file)
+    drop_fixture_history(c)
+    add_offers(c, 3)  # declines for compensation and for a counter-offer
+    c.commit()
+    c.close()
+    llm = FakeLLM()
+    graph.run(db_path=db_file, only=["offer_insights"], model_factory=lambda spec: llm, registry=discover())
+    sent = json.loads(llm.calls[0][1].content.split("\n", 1)[1])
+    assert sent["reason_code_glossary"] == {
+        "OFR-COMP": {"description": "Higher compensation elsewhere", "group": "Offer"},
+        "OFR-COUNTER": {"description": "Accepted a counter-offer from the current employer", "group": "Offer"}}  # no other code from the table
+    assert llm.calls[0][1].content.count("Higher compensation elsewhere") == 1  # described once, not at every use

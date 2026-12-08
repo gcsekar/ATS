@@ -10,6 +10,8 @@ import * as history from './history.js';
 import * as llm from './llm.js';
 import * as prompts from './prompts.js';
 import * as dashboard from './dashboard.js';
+import * as reasons from './reasons.js';
+import * as interviewers from './interviewers.js';
 
 const json = (res, status, body) => {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -132,12 +134,68 @@ export const server = createServer(async (req, res) => {
       return json(res, 405, { error: 'Method not allowed' });
     }
 
+    if (parts[0] === 'api' && parts[1] === 'us-holidays' && parts.length === 2 && req.method === 'GET') {
+      const year = Number(new URL(req.url, 'http://localhost').searchParams.get('year')) || new Date().getUTCFullYear();
+      return json(res, 200, { year, holidays: interviewers.usHolidays(year) });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'interviewers') {
+      const nf = () => json(res, 404, { error: 'Interviewer not found' });
+      const q = new URL(req.url, 'http://localhost').searchParams;
+      if (parts.length === 2 && req.method === 'GET') return json(res, 200, interviewers.list({ type: q.get('type') ?? undefined, q: q.get('q') ?? undefined }));
+      if (parts.length === 3 && parts[2] === 'generate-availability' && req.method === 'GET') return json(res, 200, { defaults: interviewers.AVAILABILITY_DEFAULTS, period_days: interviewers.PERIOD_DAYS, max_pto_days: interviewers.MAX_PTO_DAYS });
+      if (parts.length === 3 && parts[2] === 'generate-availability' && req.method === 'POST') return json(res, 201, interviewers.generateAvailability(await readBody(req)));
+      if (parts.length === 3 && parts[2] === 'generate' && req.method === 'GET') return json(res, 200, { defaults: interviewers.GENERATE_DEFAULTS, max_count: interviewers.MAX_GENERATE });
+      if (parts.length === 3 && parts[2] === 'generate' && req.method === 'POST') return json(res, 201, interviewers.generate(await readBody(req)));
+      if (parts.length === 2 && req.method === 'POST') return json(res, 201, interviewers.create(await readBody(req)));
+      if (parts.length === 2 && req.method === 'DELETE') return json(res, 200, { deleted: interviewers.removeAll() });
+      if (parts.length === 3) {
+        if (req.method === 'GET') { const i = interviewers.get(parts[2]); return i ? json(res, 200, i) : nf(); }
+        if (req.method === 'PUT') { const i = interviewers.update(parts[2], await readBody(req)); return i ? json(res, 200, i) : nf(); }
+        if (req.method === 'DELETE') return interviewers.remove(parts[2]) ? json(res, 204) : nf();
+      }
+      if (parts[3] === 'calendar' && parts.length === 4 && req.method === 'GET') {
+        const c = interviewers.calendar(parts[2], q.get('from') ?? undefined, q.get('days') ? Number(q.get('days')) : undefined);
+        return c ? json(res, 200, c) : nf();
+      }
+      if (parts[3] === 'availability') {
+        if (parts.length === 4 && req.method === 'GET') { const w = interviewers.listWindows(parts[2]); return w ? json(res, 200, w) : nf(); }
+        if (parts.length === 4 && req.method === 'POST') { const w = interviewers.addWindow(parts[2], await readBody(req)); return w ? json(res, 201, w) : nf(); }
+        if (parts.length === 5 && req.method === 'PUT') { const w = interviewers.updateWindow(parts[2], parts[4], await readBody(req)); return w ? json(res, 200, w) : json(res, 404, { error: 'Availability window not found' }); }
+        if (parts.length === 5 && req.method === 'DELETE') return interviewers.removeWindow(parts[2], parts[4]) ? json(res, 204) : json(res, 404, { error: 'Availability window not found' });
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'reject-reasons') {
+      if (parts.length === 2 && req.method === 'GET') {
+        const q = new URL(req.url, 'http://localhost').searchParams;
+        return json(res, 200, { groups: reasons.GROUPS, uncoded: reasons.uncodedCount(), reasons: reasons.list({ stage: q.get('stage') ?? undefined, all: q.get('all') === '1' }) });
+      }
+      if (parts.length === 3 && parts[2] === 'recode' && req.method === 'POST') return json(res, 200, { coded: reasons.backfill(), uncoded: reasons.uncodedCount() });
+      if (parts.length === 4 && parts[3] === 'move' && req.method === 'POST') {
+        const l = reasons.move(decodeURIComponent(parts[2]), (await readBody(req)).direction);
+        return l ? json(res, 200, { groups: reasons.GROUPS, uncoded: reasons.uncodedCount(), reasons: l }) : json(res, 404, { error: 'Reject reason not found' });
+      }
+      if (parts.length === 2 && req.method === 'POST') return json(res, 201, reasons.create(await readBody(req)));
+      if (parts.length === 3 && req.method === 'PUT') { const r = reasons.update(decodeURIComponent(parts[2]), await readBody(req)); return r ? json(res, 200, r) : json(res, 404, { error: 'Reject reason not found' }); }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
     if (parts[0] === 'api' && parts[1] === 'dashboard') {
       const nf = () => json(res, 404, { error: 'Not found' });
       if (parts.length === 2 && req.method === 'GET') {
         const q = new URL(req.url, 'http://localhost').searchParams;
         const v = dashboard.view(q.get('req_id') ?? undefined, { windowDays: Number(q.get('window')) });
         return v ? json(res, 200, v) : json(res, 404, { error: 'Requisition not found' });
+      }
+      if (parts[2] === 'runs' && parts.length === 4 && parts[3] === 'summary' && req.method === 'GET') return json(res, 200, dashboard.runSummaries());
+      if (parts[2] === 'runs' && parts.length === 4 && req.method === 'PATCH') { const r = dashboard.updateRun(decodeURIComponent(parts[3]), await readBody(req)); return r ? json(res, 200, r) : nf(); }
+      if (parts[2] === 'runs' && parts.length === 4 && req.method === 'DELETE') return dashboard.deleteRun(decodeURIComponent(parts[3])) ? json(res, 204) : nf();
+      if (parts[2] === 'runs' && parts.length <= 4 && req.method === 'GET') {
+        if (parts.length === 3) return json(res, 200, dashboard.runList());
+        const v = dashboard.runAnalysis(parts[3] === 'latest' ? undefined : decodeURIComponent(parts[3]));
+        return v ? json(res, 200, v) : nf();
       }
       if (parts[2] === 'actions' && parts.length === 3 && req.method === 'POST') return json(res, 201, dashboard.createAction(await readBody(req)));
       if (parts[2] === 'actions' && parts.length === 4 && req.method === 'PATCH') { const a = dashboard.updateAction(parts[3], await readBody(req)); return a ? json(res, 200, a) : nf(); }
@@ -155,6 +213,15 @@ export const server = createServer(async (req, res) => {
         return c ? json(res, 200, c) : json(res, 404, { error: 'Candidate not found' });
       }
       return json(res, 405, { error: 'Method not allowed' });
+    }
+    if (parts[0] === 'api' && parts[1] === 'candidates' && parts.length === 4 && parts[3] === 'interview-options' && req.method === 'GET') {
+      const q = new URL(req.url, 'http://localhost').searchParams;
+      const o = candidates.interviewOptions(parts[2], { date: q.get('date') ?? undefined, from: q.get('from') ?? undefined, to: q.get('to') ?? undefined });
+      return o ? json(res, 200, o) : json(res, 404, { error: 'Candidate not found' });
+    }
+    if (parts[0] === 'api' && parts[1] === 'candidates' && parts.length === 4 && parts[3] === 'comments' && req.method === 'POST') {
+      const c = candidates.saveComments(parts[2], await readBody(req));
+      return c ? json(res, 201, c) : json(res, 404, { error: 'Candidate not found' });
     }
     if (parts[0] === 'api' && parts[1] === 'candidates' && parts.length === 4 && req.method === 'POST' && (parts[3] === 'advance' || parts[3] === 'reject')) {
       const c = candidates[parts[3]](parts[2], await readBody(req));

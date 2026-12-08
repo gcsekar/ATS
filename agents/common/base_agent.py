@@ -47,6 +47,7 @@ class BaseAgent:
     description: str = ""
     system_prompt: str = ""
     default_tier: str = "small"
+    output_schema: type = ModelOutput  # what the model is made to return (enforced by structured output); an agent may extend it, see unpack()
     implemented: bool = False      # the orchestrator skips agents that are not implemented yet
 
     def prepare_input(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -79,7 +80,7 @@ class BaseAgent:
             for req in payload["requisitions"]:
                 try:
                     body, extensions = build(conn, req)
-                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply with one insight following the required schema."),
+                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply in the required output format."),
                                 HumanMessage(content=f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}")]
                     insights.append(self.insight_from(messages, run_id, llm, spec, config, extensions={"req_id": req["req_id"], **extensions}))
                 except Exception as e:
@@ -93,10 +94,19 @@ class BaseAgent:
             raise PartialFailure(insights, errors)
         return insights
 
+    def recommendation_text(self, out) -> str:
+        """The insight's recommendation text; override when the model's recommendation is structured."""
+        return out.recommendation
+
+    def unpack(self, out) -> tuple[list, dict[str, Any]]:
+        """(evidence, extra extensions) from the model's answer. Override together with ``output_schema`` for an agent whose answer has more
+        than the shared fields; the extra part is stored under ``extensions``."""
+        return [e.to_evidence() for e in out.evidence], {}
+
     def insight_from(self, messages: list, run_id: str, llm, spec: ModelSpec, config: dict | None = None,
                      extensions: dict[str, Any] | None = None) -> Insight:
         """Calls the model once and wraps its answer in the shared contract (agent, run_id, cost_of_insight)."""
-        structured = llm.with_structured_output(ModelOutput, method="json_schema", include_raw=True)
+        structured = llm.with_structured_output(self.output_schema, method="json_schema", include_raw=True)
         started = time.perf_counter()
         res = structured.invoke(messages, config=config)
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -110,12 +120,13 @@ class BaseAgent:
                 raise ValueError("not an object")
         except ValueError:
             own = {"unparsed_extensions": out.extensions_json}
+        evidence, more = self.unpack(out)
         return validate_insight(Insight(
-            agent=self.name, run_id=run_id, recommendation=out.recommendation, evidence=[e.to_evidence() for e in out.evidence],
+            agent=self.name, run_id=run_id, recommendation=self.recommendation_text(out), evidence=evidence,
             confidence=min(1.0, max(0.0, out.confidence)),
             cost_of_insight=CostOfInsight(model=spec.model_id, input_tokens=tokens_in, output_tokens=tokens_out,
                                           usd_estimate=usd_estimate(spec, tokens_in, tokens_out, cached), latency_ms=latency_ms),
-            alternative=out.alternative, extensions={**own, **(extensions or {})},
+            alternative=out.alternative, extensions={**own, **more, **(extensions or {})},
         ))
 
     def validate(self, insight: Insight, payload: dict[str, Any], llm, spec: ModelSpec, config: dict | None = None) -> dict[str, Any]:
