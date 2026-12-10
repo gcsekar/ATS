@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import operator
 import uuid
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, TypedDict
 
@@ -11,7 +13,7 @@ from langgraph.graph import END, START, StateGraph
 
 from common import db, tracing
 from common.env_check import env_warnings
-from common.base_agent import BaseAgent, PartialFailure
+from common.base_agent import MAX_PARALLEL, BaseAgent, PartialFailure
 from common.schema import Insight, validate_insight
 from common.tiers import ModelSpec, make_model, spec_for_tier, tier_for
 
@@ -75,8 +77,7 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
             agent.system_prompt = fallback_prompt if (not prompt or prompt["is_base"]) else prompt["prompt"]
 
             def finish(insights):
-                out = []
-                for i in insights:
+                def one(i):
                     d = i.model_dump()
                     if prompt:
                         d["extensions"]["prompt_version"] = {"id": prompt["id"], "name": prompt["name"]}
@@ -85,8 +86,10 @@ def build_graph(agents: list[BaseAgent], models: dict[str, dict[str, ModelSpec |
                             d["extensions"]["validation"] = agent.validate(i, state["payload"], model_factory(m["validation"]), m["validation"], config)
                         except Exception as e:  # validation problems are reported, the insight is kept
                             d["extensions"]["validation"] = {"model": m["validation"].model_id, "error": f"{type(e).__name__}: {e}"}
-                    out.append(d)
-                return out
+                    return d
+                with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:  # the independent checks run side by side, in the insights' order
+                    futures = [pool.submit(contextvars.copy_context().run, one, i) for i in insights]
+                    return [f.result() for f in futures]
 
             try:
                 try:

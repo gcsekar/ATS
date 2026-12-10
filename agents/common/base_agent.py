@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import logging
 import time
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -35,6 +37,8 @@ class Verdict(BaseModel):
     supported: bool = Field(description="True if the recommendation follows from the computed data and its evidence is accurate. False only for a material problem.")
     issues: list[str] = Field(description="Material problems only, most important first, at most 5; an empty list if there are none.")
 
+
+MAX_PARALLEL = 3  # requisitions analysed at the same time by one agent, and insights validated at the same time
 
 VALIDATION_PROMPT = """You check an analyst's recommendation against the data the analyst was given. Say whether it is supported and list the problems that matter.
 
@@ -123,21 +127,31 @@ class BaseAgent:
             raise ValueError(f"the {self.name} agent needs db_path to read historical requisitions")
         self._seen = {k: v for k, v in self._seen.items() if k[0] == run_id}  # nothing is kept from earlier runs
         insights, errors = [], []
-        conn = db.connect_ro(db_path)
-        try:
-            for req in payload["requisitions"]:
-                try:
-                    body, extensions = build(conn, req)
-                    extra, usage = gather(conn, req, body) if gather else (None, None)
-                    text = f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}" + (f"\n\n{extra}" if extra else "")
-                    self._seen[(run_id, req["req_id"])] = text  # kept for the validator, which is shown the same data
-                    messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply in the required output format."), HumanMessage(content=text)]
-                    insights.append(self.insight_from(messages, run_id, llm, spec, config, extensions={"req_id": req["req_id"], **extensions}, prior_usage=usage))
-                except Exception as e:
-                    log.warning("%s: %s failed: %s", self.name, req["req_id"], e)
-                    errors.append(f"{req['req_id']}: {type(e).__name__}: {e}")
-        finally:
-            conn.close()
+
+        def one(req):
+            conn = db.connect_ro(db_path)  # one connection per requisition: the requisitions run in parallel threads
+            try:
+                body, extensions = build(conn, req)
+                extra, usage = gather(conn, req, body) if gather else (None, None)
+                text = f"Data (JSON):\n{json.dumps(body, default=str, separators=(',', ':'))}" + (f"\n\n{extra}" if extra else "")
+                self._seen[(run_id, req["req_id"])] = text  # kept for the validator, which is shown the same data
+                messages = [SystemMessage(content=f"{self.system_prompt}\n\nReply in the required output format."), HumanMessage(content=text)]
+                return self.insight_from(messages, run_id, llm, spec, config, extensions={"req_id": req["req_id"], **extensions}, prior_usage=usage), None
+            except Exception as e:
+                log.warning("%s: %s failed: %s", self.name, req["req_id"], e)
+                return None, f"{req['req_id']}: {type(e).__name__}: {e}"
+            finally:
+                conn.close()
+
+        # at most MAX_PARALLEL requisitions at a time (model rate limits); results keep the order of the requisitions
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+            # each task runs in a copy of the caller's context, so the traces stay nested under the agent's run
+            futures = [pool.submit(contextvars.copy_context().run, one, req) for req in payload["requisitions"]]
+            for insight, error in (f.result() for f in futures):
+                if insight is not None:
+                    insights.append(insight)
+                if error:
+                    errors.append(error)
         if errors and not insights:
             raise RuntimeError("; ".join(errors))
         if errors:

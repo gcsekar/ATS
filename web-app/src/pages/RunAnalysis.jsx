@@ -8,6 +8,12 @@ import { Linkified as L, RequisitionLink, Pill, TRUST_TONE, Stat, TrustBadge, ap
 
 // KAN-45: Run Analysis and Run Summary (KAN-35, KAN-36) moved off the Dashboard onto their own page. Behaviour is unchanged.
 
+// Minutes from start to finish, one decimal ("—" while the run is still going or when no end time was recorded).
+const runMinutes = (r) => {
+  const ms = r.finished_at && r.started_at ? new Date(r.finished_at) - new Date(r.started_at) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? `${(ms / 60000).toFixed(1)} min` : '—';
+};
+
 function Spark({ values, label }) {
   const pts = values.map((v, i) => (v === null ? null : [values.length === 1 ? 50 : (i / (values.length - 1)) * 100, 28 - (v / 100) * 26 - 1])).filter(Boolean);
   return (
@@ -123,6 +129,7 @@ function RunSummary({ onOpen }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [renaming, setRenaming] = useState(null); // the run whose name and notes are being edited
+  const [showLlms, setShowLlms] = useState(false); // the models used are shown only when asked for
 
   const load = useCallback(() => api('/api/dashboard/runs/summary').then((r) => { setRows(r); setError(''); }).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); }, [load]);
@@ -165,10 +172,15 @@ function RunSummary({ onOpen }) {
           Actionable is about usefulness: an insight can be accurate and still not actionable (true but vague). Read Actionable and Grounded together: high on both means the run can be acted on; high Grounded with low Actionable means accurate but not much to do.
         </p>
       </details>
-      <div className={`${card} overflow-x-auto`}>
+      <div className="mb-2 flex justify-end">
+        <button type="button" className="btn-sm border-gray-200 dark:border-gray-700/60 text-violet-600" aria-pressed={showLlms} onClick={() => setShowLlms((v) => !v)}>
+          {showLlms ? 'Hide LLMs' : 'Show LLMs (run / validation)'}
+        </button>
+      </div>
+      <div className={`${card} overflow-auto max-h-[75vh]`}>
         <table className="table-auto w-full text-sm">
-          <thead className="text-xs uppercase text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700/60">
-            <tr><th className={th}>Run date</th><th className={th}>Run name</th><th className={th}>Run notes</th><th className={th}>LLMs (run / validation)</th><th className={th} title="The orchestrator judge's verdict: does the insight tell you something concrete to do?">Actionable</th><th className={th} title="The orchestrator judge's verdict: is every figure and name in the insight backed by the data it cites?">Grounded</th><th className={th} title="Each agent's own validator: share of its independent checks that found no material problem">Agent passing checks</th><th className={th}>Cost</th><th className={th}>Status</th><th className={th}>Action</th></tr>
+          <thead className="sticky top-0 z-10 bg-white dark:bg-gray-800 shadow-[0_1px_0_0_rgb(229,231,235)] dark:shadow-[0_1px_0_0_rgba(55,65,81,0.6)] text-xs uppercase text-gray-500 dark:text-gray-400">
+            <tr><th className={th}>Run date</th><th className={th}>Run name</th><th className={th}>Run notes</th><th className={th} title="Minutes from the start to the end of the run">Run time</th><th className={th}>Cost</th><th className={th}>Status</th><th className={th} title="The orchestrator judge's verdict: does the insight tell you something concrete to do?">Actionable</th><th className={th} title="The orchestrator judge's verdict: is every figure and name in the insight backed by the data it cites?">Grounded</th><th className={th} title="Each agent's own validator: share of its independent checks that found no material problem">Agent passing checks</th>{showLlms && <th className={th}>LLMs (run / validation)</th>}<th className={th}>Action</th></tr>
           </thead>
           <tbody>
             {(rows ?? []).map((r) => (
@@ -179,6 +191,13 @@ function RunSummary({ onOpen }) {
                 </td>
                 <td className="px-3 py-2 font-medium text-gray-800 dark:text-gray-100">{r.name ?? <span className="text-gray-400">—</span>}</td>
                 <td className="px-3 py-2 min-w-48 max-w-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300">{r.notes ?? <span className="text-gray-400">—</span>}</td>
+                <td className="px-3 py-2 whitespace-nowrap" title={r.finished_at ? `${when(r.started_at)} to ${when(r.finished_at)}` : 'No end time recorded'}>{runMinutes(r)}</td>
+                <td className="px-3 py-2 whitespace-nowrap">{usdText(r.cost_usd)}</td>
+                <td className="px-3 py-2 whitespace-nowrap"><Pill tone={RUN_STATUS_TONE[r.status] ?? 'neutral'}>{r.status_label}</Pill></td>
+                <td className="px-3 py-2 whitespace-nowrap" title={r.judged ? `Judged by the orchestrator, n = ${r.judged}` : 'Not judged'}>{pctText(r.actionable_pct)}{r.judged ? <span className={sub}> (n = {r.judged})</span> : null}</td>
+                <td className="px-3 py-2 whitespace-nowrap" title={r.judged ? `Judged by the orchestrator, n = ${r.judged}` : 'Not judged'}>{pctText(r.grounded_pct)}{r.judged ? <span className={sub}> (n = {r.judged})</span> : null}</td>
+                <td className="px-3 py-2 whitespace-nowrap" title="Share of the agents' own independent checks that passed">{pctText(r.agent_checks_pct)}{r.agent_checks_n ? <span className={sub}> (n = {r.agent_checks_n})</span> : null}</td>
+                {showLlms && (
                 <td className="px-3 py-2 whitespace-nowrap">
                   {r.llms.length === 0 ? <span className="text-gray-400" title="Runs made before the models were recorded">—</span> : r.llms.map((l) => (
                     <div key={l.agent} className="text-xs">
@@ -187,11 +206,7 @@ function RunSummary({ onOpen }) {
                     </div>
                   ))}
                 </td>
-                <td className="px-3 py-2 whitespace-nowrap" title={r.judged ? `Judged by the orchestrator, n = ${r.judged}` : 'Not judged'}>{pctText(r.actionable_pct)}{r.judged ? <span className={sub}> (n = {r.judged})</span> : null}</td>
-                <td className="px-3 py-2 whitespace-nowrap" title={r.judged ? `Judged by the orchestrator, n = ${r.judged}` : 'Not judged'}>{pctText(r.grounded_pct)}{r.judged ? <span className={sub}> (n = {r.judged})</span> : null}</td>
-                <td className="px-3 py-2 whitespace-nowrap" title="Share of the agents' own independent checks that passed">{pctText(r.agent_checks_pct)}{r.agent_checks_n ? <span className={sub}> (n = {r.agent_checks_n})</span> : null}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{usdText(r.cost_usd)}</td>
-                <td className="px-3 py-2 whitespace-nowrap"><Pill tone={RUN_STATUS_TONE[r.status] ?? 'neutral'}>{r.status_label}</Pill></td>
+                )}
                 <td className="px-3 py-2 whitespace-nowrap">
                   <button className="btn-sm mr-2 border-gray-200 dark:border-gray-700/60 text-gray-800 dark:text-gray-300" title="Name this run and add notes" onClick={() => setRenaming(r)}>Rename</button>
                   <button className="btn-sm border-gray-200 dark:border-gray-700/60 text-red-600 hover:text-red-700 disabled:opacity-60" disabled={busy === r.run_id || r.status === 'running'}
@@ -199,7 +214,7 @@ function RunSummary({ onOpen }) {
                 </td>
               </tr>
             ))}
-            {rows && rows.length === 0 && <tr><td className="px-3 py-6 text-center text-gray-500" colSpan={10}>No runs yet. Run the agents (python -m orchestrator) and they will be listed here.</td></tr>}
+            {rows && rows.length === 0 && <tr><td className="px-3 py-6 text-center text-gray-500" colSpan={showLlms ? 11 : 10}>No runs yet. Run the agents (python -m orchestrator) and they will be listed here.</td></tr>}
           </tbody>
         </table>
       </div>
